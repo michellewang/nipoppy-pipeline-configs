@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nipoppy.config.pipeline import BasePipelineConfig
+from nipoppy.pipeline_validation import check_pipeline_bundle
 
 logger = logging.getLogger(__name__)
 
@@ -27,21 +29,72 @@ CONFIG_FILENAME = "config.json"
 # step file names that are referenced in a pipeline config
 STEP_FILE_KEYS = [
     "INVOCATION_FILE",
-    "DESCRIPTOR_FILE",
     "HPC_CONFIG_FILE",
     "TRACKER_CONFIG_FILE",
-    "PYBIDS_IGNORE_FILE",
 ]
+
+# config fields that must be kept identical to the template
+IMMUTABLE_CONFIG_FIELDS = ("NAME", "VERSION", "PIPELINE_TYPE", "SCHEMA_VERSION")
+
+# leftover markers in template-generated content that indicate unfilled values
+INVOCATION_TEMPLATE_PATTERN = re.compile(
+    r"example_[a-zA-Z0-9_]+|/path/to/[a-zA-Z0-9_]+"
+)
+TRACKER_TEMPLATE_MARKER = "_example.txt"
+
+# keys of the structured diff summary produced by the LLM
+DIFF_SUMMARY_KEYS = ("cli", "input", "output")
+
+# which diff summary sections are relevant to each curated file role
+DIFF_SUMMARY_SECTIONS_BY_ROLE = {
+    "INVOCATION_FILE": ("cli", "input"),
+    "TRACKER_CONFIG_FILE": ("output",),
+    "CONFIG_FILE": DIFF_SUMMARY_KEYS,
+}
+
+SYSTEM_PROMPT = (
+    "You are an expert at standardizing and processing neuroimaging (e.g., MRI) data. "
+    "You are well-versed in the open neuroinformatics ecosystem and familiar with "
+    "standard pipelines in the field. "
+    "You always follow the user's instructions exactly and "
+    "always output only valid JSON without markdown, explanations, or code fences. "
+)
+
+ROLE_GUIDANCE = {
+    "INVOCATION_FILE": (
+        "This is a Boutiques invocation file for the pipeline's descriptor. "
+        "Provide a concrete value for every input, replacing placeholders "
+        "such as 'example_<name>' and '/path/to/<name>'. Use Nipoppy "
+        "template variables such as "
+        "[[NIPOPPY_DPATH_BIDS]], [[NIPOPPY_DPATH_PIPELINE_OUTPUT]], and "
+        "[[NIPOPPY_PARTICIPANT_ID]] for dataset paths when appropriate."
+    ),
+    "HPC_CONFIG_FILE": (
+        "This is a job scheduler configuration file. Provide sensible values "
+        "for walltime, CPU core count, and memory."
+    ),
+    "TRACKER_CONFIG_FILE": (
+        "This file describes the output files the pipeline produces as a list of "
+        "paths. Replace the example output filename '*_example.txt' "
+        "with concrete output patterns."
+    ),
+    "CONFIG_FILE": (
+        "This is the main pipeline configuration file. Keep the NAME, VERSION, "
+        "PIPELINE_TYPE, and SCHEMA_VERSION fields unchanged, and make the STEPS "
+        "field match the reference config's STEPS exactly. Make changes only "
+        "to CONTAINER_CONFIG (for example BIND_PATHS and ENV_VARS) and to "
+        "VARIABLES. Prefer reusing existing variables from the reference file."
+    ),
+}
 
 
 @dataclass(frozen=True)
 class LLMConfig:
     """Configuration for the LLM."""
 
-    def __init__(self, api_key: str, model: str, base_url: str):
-        self.api_key = api_key
-        self.model = model
-        self.base_url = base_url
+    api_key: str
+    model: str
+    base_url: str
 
 
 @dataclass(frozen=True)
@@ -50,22 +103,34 @@ class FileEntry:
 
     role: str
     path: Path
-    step_name: str | None = None
+    step_name: str
 
 
 @dataclass(frozen=True)
+class DiffSummary:
+    """A structured summary of the differences between versions."""
+
+    cli: str
+    input: str
+    output: str
+
+
+@dataclass
 class Context:
     """Context related to a pipeline."""
 
     pipeline_name: str
     pipeline_version: str
     pipeline_type: str
-    config_dir: Path
-    variables: dict[str, str]
-    generated_files: dict[str, FileEntry]
-    reference_dir: Path | None
+    new_config_dir: Path
+    new_variables: dict[str, str]
+    new_files: dict[str, FileEntry]
+    reference_version: str
+    reference_config_dir: Path
     reference_files: dict[str, FileEntry]
-    changelog: str | None
+    template_config: dict
+    diff: str | None
+    diff_summary: DiffSummary | None = None
 
 
 def _get_llm_config_from_env():
@@ -91,6 +156,7 @@ def _get_llm_config_from_env():
 
 def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
     """Call an OpenAI-compatible chat completions API and return the text."""
+    logger.debug(f"[_call_llm] {user_prompt=!r}")
     url = f"{llm_config.base_url}/chat/completions"
     headers = {
         "Authorization": f"Bearer {llm_config.api_key}",
@@ -150,29 +216,25 @@ def _enumerate_step_files(config, config_dir):
 
 
 def _resolve_reference(config, config_dir, reference_version):
-    """Resolve the previous curated config directory, if available."""
-    if reference_version is None:
-        return None, {}
+    """Resolve the previous curated config directory."""
     reference_dir = Path(config_dir).parent / f"{config.NAME}-{reference_version}"
 
     reference_config = _read_config(reference_dir)
     return reference_dir, _enumerate_step_files(reference_config, reference_dir)
 
 
-def _read_changelog(changelog_path):
-    """Read the changelog text from a file, if provided."""
-    if changelog_path is None:
+def _read_diff_file(diff_path: str | Path | None):
+    """Read the diff text from a file, if provided."""
+    if diff_path is None:
         return None
-    changelog_path = Path(changelog_path)
-    if not changelog_path.is_file():
-        return None
-    return changelog_path.read_text()
+    return Path(diff_path).read_text()
 
 
-def _build_context(config_dir, reference_version=None, changelog_path=None):
+def _build_context(config_dir, reference_version, diff_path=None):
     """Build the prompt context from reference configs and pipeline metadata."""
     config_dir = Path(config_dir)
     config = _read_config(config_dir)
+    template_config = json.loads((config_dir / CONFIG_FILENAME).read_text())
     reference_dir, reference_files = _resolve_reference(
         config, config_dir, reference_version
     )
@@ -180,30 +242,292 @@ def _build_context(config_dir, reference_version=None, changelog_path=None):
         pipeline_name=config.NAME,
         pipeline_version=config.VERSION,
         pipeline_type=config.PIPELINE_TYPE.value,
-        config_dir=config_dir,
-        variables=config.VARIABLES,
-        generated_files=_enumerate_step_files(config, config_dir),
-        reference_dir=reference_dir,
+        new_config_dir=config_dir,
+        new_variables=config.VARIABLES,
+        new_files=_enumerate_step_files(config, config_dir),
+        reference_version=reference_version,
+        reference_config_dir=reference_dir,
         reference_files=reference_files,
-        changelog=_read_changelog(changelog_path),
+        template_config=template_config,
+        diff=_read_diff_file(diff_path),
     )
 
 
-def _curate_config_files(config_dir, llm_config, context, max_retries):
-    """Curate the config files using the LLM, retrying on validation failures."""
-    raise NotImplementedError("Config curation will be implemented in a later step.")
+def _build_diff_summary_prompt(context):
+    """Build the LLM prompt to summarize the diff between versions."""
+    return (
+        f"Here is the diff between the reference version {context.reference_version} "
+        f"and the current version {context.pipeline_version} of the pipeline:\n"
+        f"{context.diff}\n\n"
+        "Summarize in detail the changes in this diff that relate to:"
+        "- Command-line arguments (CLI)\n"
+        "- Expected inputs\n"
+        "- Produced outputs\n"
+        'Produce a JSON response with keys "cli", "input", and "output". '
+        "Each value should be a string. "
+        "If there are no relevant changes for a key, report 'No changes'."
+    )
 
 
-def _validate_output(config_dir):
+def _parse_diff_summary(response_text):
+    """Parse an LLM response, returning the DiffSummary or a list of issues."""
+    try:
+        data = json.loads(response_text)
+    except json.JSONDecodeError as error:
+        return [f"Not valid JSON ({error})."]
+    if not isinstance(data, dict):
+        return ["JSON response must be an object."]
+    missing_keys = [key for key in DIFF_SUMMARY_KEYS if key not in data]
+    if missing_keys:
+        return ["JSON object must contain the keys: " + ", ".join(missing_keys) + "."]
+    issues = [
+        f"Summary value for '{key}' must be a string."
+        for key in DIFF_SUMMARY_KEYS
+        if not isinstance(data[key], str)
+    ]
+    if issues:
+        return issues
+    return DiffSummary(cli=data["cli"], input=data["input"], output=data["output"])
+
+
+def _summarize_diff(llm_config, context, max_retries):
+    """Summarize the diff between versions using the LLM, retrying on failure."""
+    if context.diff is None:
+        raise ValueError(
+            "A diff file is required to summarize the differences between versions."
+        )
+    user_prompt = _build_diff_summary_prompt(context)
+    for attempt in range(max_retries + 1):
+        response_text = _call_llm(llm_config, SYSTEM_PROMPT, user_prompt)
+        summary_or_issues = _parse_diff_summary(response_text)
+        if isinstance(summary_or_issues, DiffSummary):
+            return summary_or_issues
+        logger.warning(f"Diff summary has issues ({summary_or_issues})")
+        if attempt == max_retries:
+            raise RuntimeError(
+                f"Failed to summarize the diff after {max_retries + 1} attempts."
+            )
+        feedback = "\n".join(f"- {issue}" for issue in summary_or_issues)
+        user_prompt = (
+            user_prompt
+            + "\n\nYour previous attempt was not valid. It produced this:"
+            + f"\n{response_text}\n"
+            + "Fix the issues and provide the full corrected JSON:\n"
+            + feedback
+        )
+
+
+def _validate_file(entry):
+    """Check a single curated file for structural issues."""
+    issues = []
+    content = entry.path.read_text()
+    try:
+        json.loads(content)
+    except json.JSONDecodeError as exception:
+        issues.append(f"File is not valid JSON: {entry.path} ({exception})")
+    if entry.role == "INVOCATION_FILE" and INVOCATION_TEMPLATE_PATTERN.search(content):
+        issues.append(
+            f"Invocation file contains unfilled template placeholders: {entry.path}"
+        )
+    if entry.role == "TRACKER_CONFIG_FILE" and TRACKER_TEMPLATE_MARKER in content:
+        issues.append(
+            f"Tracker config file contains unfilled example placeholders: {entry.path}"
+        )
+    return issues
+
+
+def _format_diff_summary(summary, sections=None):
+    """Format selected sections of a diff summary for a prompt."""
+    if sections is None:
+        sections = DIFF_SUMMARY_KEYS
+    section_labels = {
+        "cli": "CLI",
+        "input": "Pipeline inputs",
+        "output": "Pipeline outputs",
+    }
+    parts = ["Here is the summary of the differences between the versions:"]
+    for key in sections:
+        parts.append(f"- {section_labels[key]}: {getattr(summary, key)}")
+    parts.append(
+        "Use this summary to determine whether the new content should differ from "
+        "the reference file. If no relevant changes are present, the new content "
+        "should be identical to the reference file."
+    )
+    return "\n".join(parts)
+
+
+def _build_curation_prompt(context, entry):
+    """Build the LLM prompt to curate a single config file."""
+    if entry.role == "CONFIG_FILE":
+        preamble = (
+            "Produce the complete content of the main pipeline configuration file."
+        )
+        reference_path = context.reference_config_dir / CONFIG_FILENAME
+    else:
+        preamble = (
+            f"Produce the complete content of the {entry.role} for the "
+            f" '{context.pipeline_name}' pipeline, version "
+            f"{context.pipeline_version}, step {entry.step_name}."
+        )
+        reference_path = context.reference_files[
+            _file_key(entry.step_name, entry.role)
+        ].path
+    sections = [
+        preamble,
+        (
+            "Here is the current content of the file whose content should be replaced:"
+            f"\n{entry.path.read_text()}"
+        ),
+        ROLE_GUIDANCE[entry.role],
+        (
+            "Here is the reference file from a previous version "
+            f"to follow:\n{reference_path.read_text()}."
+        ),
+    ]
+    if context.diff_summary is not None:
+        sections.append(
+            _format_diff_summary(
+                context.diff_summary,
+                DIFF_SUMMARY_SECTIONS_BY_ROLE.get(entry.role),
+            )
+        )
+    else:
+        raise ValueError("Diff summary is required when a reference file is present.")
+    if entry.role != "CONFIG_FILE" and context.new_variables:
+        variable_list = "\n".join(
+            f"- {name}: {description}"
+            for name, description in context.new_variables.items()
+        )
+        sections.append(
+            "Reserved variables defined in config.json (usable as [[VARIABLE]]):\n"
+            f"{variable_list}"
+        )
+    return "\n\n".join(sections)
+
+
+def _validate_config_file(context):
+    """Check the curated config.json for structural issues."""
+    config_path = context.new_config_dir / CONFIG_FILENAME
+    try:
+        content = config_path.read_text()
+    except FileNotFoundError:
+        return [f"File not found: {config_path}"]
+    try:
+        json.loads(content)
+    except json.JSONDecodeError as error:
+        return [f"File is not valid JSON: {config_path} ({error})"]
+    try:
+        _read_config(context.new_config_dir)
+    except Exception as error:
+        return [f"Config file is invalid: {config_path} ({error})"]
+    data = json.loads(content)
+    issues = [
+        f"Config field '{field}' must remain unchanged."
+        for field in IMMUTABLE_CONFIG_FIELDS
+        if data.get(field) != context.template_config.get(field)
+    ]
+    reference_data = json.loads(
+        (context.reference_config_dir / CONFIG_FILENAME).read_text()
+    )
+    if data.get("STEPS") != reference_data.get("STEPS"):
+        issues.append("Config field 'STEPS' must match the reference config.")
+    return issues
+
+
+def _copy_reference_file(context, entry):
+    """Copy a file from the reference version, returning True if copied."""
+    reference_entry = context.reference_files.get(
+        _file_key(entry.step_name, entry.role)
+    )
+    entry.path.parent.mkdir(parents=True, exist_ok=True)
+    entry.path.write_text(reference_entry.path.read_text())
+
+
+def _curate_file(llm_config, path, build_prompt, validate, max_retries):
+    """Curate a single file using the LLM, retrying on validation failures."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    user_prompt = build_prompt()
+    for attempt in range(max_retries + 1):
+        response_text = _call_llm(llm_config, SYSTEM_PROMPT, user_prompt)
+        path.write_text(response_text)
+        issues = validate()
+        if not issues:
+            logger.info(f"Successfully curated file: {path}")
+            return
+        logger.warning(f"Curated file has issues ({issues}): {path}")
+        if attempt < max_retries:
+            feedback = "\n".join(f"- {issue}" for issue in issues)
+            user_prompt = (
+                user_prompt
+                + "\n\nYour previous attempt was not valid. Fix these issues and "
+                "provide the full corrected content:\n" + feedback
+            )
+    logger.error(f"Failed to curate file after {max_retries + 1} attempts: {path}")
+
+
+def _curate_config_file(llm_config, context, max_retries):
+    """Curate the pipeline config.json using the LLM, retrying on failure."""
+    config_path = context.new_config_dir / CONFIG_FILENAME
+    logger.info(f"Curating config file: {config_path}")
+    _curate_file(
+        llm_config,
+        config_path,
+        lambda: _build_curation_prompt(
+            context,
+            FileEntry(role="CONFIG_FILE", path=config_path, step_name=""),
+        ),
+        lambda: _validate_config_file(context),
+        max_retries,
+    )
+
+
+def _refresh_context_from_config(context):
+    """Refresh context metadata from the curated config.json."""
+    try:
+        config = _read_config(context.new_config_dir)
+    except Exception as error:
+        logger.error(f"Curated config.json is invalid ({error}).")
+        return
+    context.new_variables = config.VARIABLES
+    context.new_files = _enumerate_step_files(config, context.new_config_dir)
+
+
+def _curate_config_files(llm_config, context, max_retries):
+    """Curate the step config files using the LLM, retrying on validation failures."""
+    for entry in context.new_files.values():
+        if entry.role == "HPC_CONFIG_FILE":
+            _copy_reference_file(context, entry)
+            continue
+        logger.info(
+            f"Curating {entry.role} file for step {entry.step_name}: {entry.path}"
+        )
+        _curate_file(
+            llm_config,
+            entry.path,
+            lambda: _build_curation_prompt(context, entry),
+            lambda: _validate_file(entry),
+            max_retries,
+        )
+
+
+def _validate_output(context):
     """Validate the curated config directory and return a list of issues."""
-    raise NotImplementedError("Validation will be implemented in a later step.")
+    issues = []
+    try:
+        check_pipeline_bundle(context.new_config_dir, strict=True)
+    except Exception as exception:
+        issues.append(str(exception))
+    issues.extend(_validate_config_file(context))
+    for entry in context.new_files.values():
+        issues.extend(_validate_file(entry))
+    return issues
 
 
 def update_config_with_llm(
     config_dir: str | Path,
-    reference_version: str | None = None,
+    reference_version: str,
     max_retries: int = DEFAULT_N_MAX_RETRIES,
-    changelog_path: str | Path | None = None,
+    diff_path: str | Path | None = None,
 ):
     """Update pipeline config files using an LLM."""
     llm_config = _get_llm_config_from_env()
@@ -213,9 +537,12 @@ def update_config_with_llm(
         raise FileNotFoundError(f"config.json not found in {config_dir}.")
     logger.info(f"Found config directory: {config_dir}")
 
-    context = _build_context(config_dir, reference_version, changelog_path)
-    _curate_config_files(config_dir, llm_config, context, max_retries)
-    issues = _validate_output(config_dir)
+    context = _build_context(config_dir, reference_version, diff_path)
+    context.diff_summary = _summarize_diff(llm_config, context, max_retries)
+    _curate_config_file(llm_config, context, max_retries)
+    _refresh_context_from_config(context)
+    _curate_config_files(llm_config, context, max_retries)
+    issues = _validate_output(context)
     if issues:
         raise RuntimeError(f"Config still has issues after curation: {issues}")
 
@@ -236,6 +563,7 @@ def _build_parser():
     )
     parser.add_argument(
         "--reference-version",
+        required=True,
         help="Version of the previous curated config directory to use as a reference.",
     )
     parser.add_argument(
@@ -250,9 +578,12 @@ def _build_parser():
         help="Maximum number of retries when validation fails.",
     )
     parser.add_argument(
-        "--changelog",
+        "--diff-file",
         type=Path,
-        help="Path to a file with release notes for the new pipeline version.",
+        help=(
+            "Path to a file with the diff between the reference version and the "
+            "current version."
+        ),
     )
     parser.add_argument(
         "--log-level",
@@ -273,7 +604,7 @@ def main():
         config_dir=args.config_dir,
         reference_version=args.reference_version,
         max_retries=args.max_retries,
-        changelog_path=args.changelog,
+        diff_path=args.diff_file,
     )
 
 
