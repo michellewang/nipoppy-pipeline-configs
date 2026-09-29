@@ -11,6 +11,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from nipoppy.config.pipeline import BasePipelineConfig
+
 logger = logging.getLogger(__name__)
 
 ENV_LLM_API_KEY = "LLM_API_KEY"
@@ -19,8 +21,20 @@ ENV_LLM_BASE_URL = "LLM_BASE_URL"
 
 DEFAULT_N_MAX_RETRIES = 3
 
+# pipeline config file
+CONFIG_FILENAME = "config.json"
 
-@dataclass
+# step file names that are referenced in a pipeline config
+STEP_FILE_KEYS = [
+    "INVOCATION_FILE",
+    "DESCRIPTOR_FILE",
+    "HPC_CONFIG_FILE",
+    "TRACKER_CONFIG_FILE",
+    "PYBIDS_IGNORE_FILE",
+]
+
+
+@dataclass(frozen=True)
 class LLMConfig:
     """Configuration for the LLM."""
 
@@ -28,6 +42,30 @@ class LLMConfig:
         self.api_key = api_key
         self.model = model
         self.base_url = base_url
+
+
+@dataclass(frozen=True)
+class FileEntry:
+    """A config file referenced by a pipeline step."""
+
+    role: str
+    path: Path
+    step_name: str | None = None
+
+
+@dataclass(frozen=True)
+class Context:
+    """Context related to a pipeline."""
+
+    pipeline_name: str
+    pipeline_version: str
+    pipeline_type: str
+    config_dir: Path
+    variables: dict[str, str]
+    generated_files: dict[str, FileEntry]
+    reference_dir: Path | None
+    reference_files: dict[str, FileEntry]
+    changelog: str | None
 
 
 def _get_llm_config_from_env():
@@ -82,9 +120,73 @@ def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
         raise RuntimeError(f"Unexpected LLM response: {response_body}") from error
 
 
-def _build_context(config_dir, pipeline_info_path):
+def _read_config(config_dir):
+    """Read and validate the pipeline config.json in a config directory."""
+    config_path = Path(config_dir) / CONFIG_FILENAME
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Config file not found at {config_path}.")
+    return BasePipelineConfig(**json.loads(config_path.read_text()))
+
+
+def _file_key(step_name, role):
+    """Build a unique key for a step config file."""
+    return f"{step_name}:{role}"
+
+
+def _enumerate_step_files(config, config_dir):
+    """Enumerate step config files that exist in a config directory."""
+    files = {}
+    for step in config.STEPS:
+        step_name = step.NAME
+        for role in STEP_FILE_KEYS:
+            template = getattr(step, role, None)
+            if template is None:
+                continue
+            file_path = Path(config_dir) / str(template)
+            files[_file_key(step_name, role)] = FileEntry(
+                role=role, path=file_path, step_name=step_name
+            )
+    return files
+
+
+def _resolve_reference(config, config_dir, reference_version):
+    """Resolve the previous curated config directory, if available."""
+    if reference_version is None:
+        return None, {}
+    reference_dir = Path(config_dir).parent / f"{config.NAME}-{reference_version}"
+
+    reference_config = _read_config(reference_dir)
+    return reference_dir, _enumerate_step_files(reference_config, reference_dir)
+
+
+def _read_changelog(changelog_path):
+    """Read the changelog text from a file, if provided."""
+    if changelog_path is None:
+        return None
+    changelog_path = Path(changelog_path)
+    if not changelog_path.is_file():
+        return None
+    return changelog_path.read_text()
+
+
+def _build_context(config_dir, reference_version=None, changelog_path=None):
     """Build the prompt context from reference configs and pipeline metadata."""
-    raise NotImplementedError("Context building will be implemented in a later step.")
+    config_dir = Path(config_dir)
+    config = _read_config(config_dir)
+    reference_dir, reference_files = _resolve_reference(
+        config, config_dir, reference_version
+    )
+    return Context(
+        pipeline_name=config.NAME,
+        pipeline_version=config.VERSION,
+        pipeline_type=config.PIPELINE_TYPE.value,
+        config_dir=config_dir,
+        variables=config.VARIABLES,
+        generated_files=_enumerate_step_files(config, config_dir),
+        reference_dir=reference_dir,
+        reference_files=reference_files,
+        changelog=_read_changelog(changelog_path),
+    )
 
 
 def _curate_config_files(config_dir, llm_config, context, max_retries):
@@ -99,8 +201,9 @@ def _validate_output(config_dir):
 
 def update_config_with_llm(
     config_dir: str | Path,
-    pipeline_info_path: str | Path,
+    reference_version: str | None = None,
     max_retries: int = DEFAULT_N_MAX_RETRIES,
+    changelog_path: str | Path | None = None,
 ):
     """Update pipeline config files using an LLM."""
     llm_config = _get_llm_config_from_env()
@@ -110,7 +213,7 @@ def update_config_with_llm(
         raise FileNotFoundError(f"config.json not found in {config_dir}.")
     logger.info(f"Found config directory: {config_dir}")
 
-    context = _build_context(config_dir, pipeline_info_path)
+    context = _build_context(config_dir, reference_version, changelog_path)
     _curate_config_files(config_dir, llm_config, context, max_retries)
     issues = _validate_output(config_dir)
     if issues:
@@ -129,13 +232,11 @@ def _build_parser():
     parser.add_argument(
         "config_dir",
         type=Path,
-        required=True,
         help="Path to the pipeline config directory to update.",
     )
     parser.add_argument(
-        "--pipeline-info",
-        type=Path,
-        help="Path to the pipeline info YAML file used to locate the previous version.",
+        "--reference-version",
+        help="Version of the previous curated config directory to use as a reference.",
     )
     parser.add_argument(
         "--pr-description-out",
@@ -147,6 +248,11 @@ def _build_parser():
         type=int,
         default=DEFAULT_N_MAX_RETRIES,
         help="Maximum number of retries when validation fails.",
+    )
+    parser.add_argument(
+        "--changelog",
+        type=Path,
+        help="Path to a file with release notes for the new pipeline version.",
     )
     parser.add_argument(
         "--log-level",
@@ -165,8 +271,9 @@ def main():
 
     update_config_with_llm(
         config_dir=args.config_dir,
-        pipeline_info_path=args.pipeline_info,
+        reference_version=args.reference_version,
         max_retries=args.max_retries,
+        changelog_path=args.changelog,
     )
 
 
