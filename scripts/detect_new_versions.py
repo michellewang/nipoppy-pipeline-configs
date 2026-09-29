@@ -132,7 +132,7 @@ def _get_matrix_entries(pipeline):
         yield matrix_entry
 
 
-def detect_updates(config_path, output_path):
+def detect_new_versions(config_path, output_path):
     """Detect new versions of pipelines and write a job matrix file."""
     config = yaml.safe_load(config_path.read_text())
     try:
@@ -172,7 +172,7 @@ def main():
     """Run the update detection for all configured pipelines."""
     parser = _build_parser()
     args = parser.parse_args()
-    detect_updates(args.config_path, args.output_path)
+    detect_new_versions(args.config_path, args.output_path)
 
 
 if __name__ == "__main__":
