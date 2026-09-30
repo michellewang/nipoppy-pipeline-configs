@@ -2,6 +2,7 @@
 """Update a template pipeline config files using a provider-agnostic LLM."""
 
 import argparse
+import difflib
 import json
 import logging
 import os
@@ -48,13 +49,13 @@ INVOCATION_TEMPLATE_PATTERN = re.compile(
 TRACKER_TEMPLATE_MARKER = "_example.txt"
 
 # keys of the structured diff summary produced by the LLM
-DIFF_SUMMARY_KEYS = ("cli", "input", "output")
+DIFF_SUMMARY_KEYS = ("cli", "output_files")
 
 # which diff summary sections are relevant to each curated file role
 DIFF_SUMMARY_SECTIONS_BY_ROLE = {
-    "INVOCATION_FILE": ("cli", "input"),
-    "TRACKER_CONFIG_FILE": ("output",),
-    "CONFIG_FILE": DIFF_SUMMARY_KEYS,
+    "INVOCATION_FILE": ("cli",),
+    "TRACKER_CONFIG_FILE": ("output_files",),
+    "CONFIG_FILE": (),
 }
 
 SYSTEM_PROMPT = (
@@ -132,13 +133,47 @@ class FileEntry:
     step_name: str
 
 
-@dataclass(frozen=True)
-class DiffSummary:
-    """A structured summary of the differences between versions."""
+class LazyDiffSummary:
+    """A diff summary whose sections are computed on first access."""
 
-    cli: str
-    input: str
-    output: str
+    def __init__(self, llm_config, context, max_retries):
+        self.llm_config = llm_config
+        self.context = context
+        self.max_retries = max_retries
+        self._cli = None
+        self._output_files = None
+
+    @property
+    def cli(self):
+        """Summarize CLI changes, computing and caching on first access."""
+        if self._cli is None:
+            if self.context.descriptor_diff:
+                self._cli = _summarize_section(
+                    self.llm_config,
+                    _build_cli_summary_prompt(self.context),
+                    "cli",
+                    self.max_retries,
+                )
+            else:
+                self._cli = "No changes"
+        return self._cli
+
+    @property
+    def output_files(self):
+        """Summarize output file changes, computing and caching on first access."""
+        if self._output_files is None:
+            if self.context.diff is None:
+                raise ValueError(
+                    "A diff file is required to summarize the differences between "
+                    "versions."
+                )
+            self._output_files = _summarize_section(
+                self.llm_config,
+                _build_output_files_summary_prompt(self.context),
+                "output_files",
+                self.max_retries,
+            )
+        return self._output_files
 
 
 @dataclass
@@ -156,7 +191,8 @@ class Context:
     reference_files: dict[str, FileEntry]
     template_config: dict
     diff: str | None
-    diff_summary: DiffSummary | None = None
+    diff_summary: LazyDiffSummary | None = None
+    descriptor_diff: str | None = None
     substitutions: dict | None = None
 
 
@@ -247,7 +283,35 @@ def _resolve_reference(config, config_dir, reference_version):
     reference_dir = Path(config_dir).parent / f"{config.NAME}-{reference_version}"
 
     reference_config = _read_config(reference_dir)
-    return reference_dir, _enumerate_step_files(reference_config, reference_dir)
+    return (
+        reference_dir,
+        reference_config,
+        _enumerate_step_files(reference_config, reference_dir),
+    )
+
+
+def _read_descriptor_path(config, config_dir):
+    """Get the path to the first descriptor file defined in the config."""
+    for step in config.STEPS:
+        file_name = getattr(step, "DESCRIPTOR_FILE", None)
+        if file_name is not None:
+            return Path(config_dir) / str(file_name)
+    return None
+
+
+def _descriptor_diff(reference_dir, reference_config, config_dir, config):
+    """Build a unified diff of the pipeline descriptors between versions."""
+    reference_path = _read_descriptor_path(reference_config, reference_dir)
+    new_path = _read_descriptor_path(config, config_dir)
+    return "\n".join(
+        difflib.unified_diff(
+            reference_path.read_text().splitlines(),
+            new_path.read_text().splitlines(),
+            fromfile=str(reference_path),
+            tofile=str(new_path),
+            lineterm="",
+        )
+    )
 
 
 def _read_diff_file(diff_path: str | Path | None):
@@ -269,8 +333,11 @@ def _build_context(config_dir, reference_version, diff_path=None):
     config_dir = Path(config_dir)
     config = _read_config(config_dir)
     template_config = json5.loads((config_dir / CONFIG_FILENAME).read_text())
-    reference_dir, reference_files = _resolve_reference(
+    reference_dir, reference_config, reference_files = _resolve_reference(
         config, config_dir, reference_version
+    )
+    descriptor_diff = _descriptor_diff(
+        reference_dir, reference_config, config_dir, config
     )
     return Context(
         pipeline_name=config.NAME,
@@ -284,64 +351,65 @@ def _build_context(config_dir, reference_version, diff_path=None):
         reference_files=reference_files,
         template_config=template_config,
         diff=_read_diff_file(diff_path),
+        descriptor_diff=descriptor_diff,
     )
 
 
-def _build_diff_summary_prompt(context):
-    """Build the LLM prompt to summarize the diff between versions."""
+def _build_cli_summary_prompt(context):
+    """Build the LLM prompt to summarize CLI changes from the descriptor diff."""
     return (
         f"Here is the diff between the reference version {context.reference_version} "
-        f"and the current version {context.pipeline_version} of the pipeline:\n"
-        f"{context.diff}\n\n"
-        "Summarize in detail the changes in this diff that relate to:"
-        "- Command-line arguments (CLI)\n"
-        "- Expected inputs\n"
-        "- Produced outputs\n"
-        'Produce a JSON response with keys "cli", "input", and "output". '
-        "Each value should be a string. "
-        "If there are no relevant changes for a key, report 'No changes'."
+        f"and the current version {context.pipeline_version} of the pipeline's "
+        "Boutiques descriptor:\n"
+        f"{context.descriptor_diff}\n\n"
+        "Summarize in detail the changes in this diff that relate to command-line "
+        'arguments. Produce a JSON response with key "cli", whose value is a '
+        "string. If there are no relevant changes, report 'No changes'."
     )
 
 
-def _parse_diff_summary(response_text):
-    """Parse an LLM response, returning the DiffSummary or a list of issues."""
+def _build_output_files_summary_prompt(context):
+    """Build the LLM prompt to summarize output changes from the source diff."""
+    return (
+        f"Here is the diff between the reference version {context.reference_version} "
+        f"and the current version {context.pipeline_version} of the pipeline's source "
+        "code:\n"
+        f"{context.diff}\n\n"
+        "Summarize in detail the changes in this diff that relate to the output files "
+        "produced by the pipeline (for example, new, removed, or renamed output "
+        'files). Produce a JSON response with key "output_files", whose value is a '
+        "string. If there are no relevant changes, report 'No changes'."
+    )
+
+
+def _parse_summary_section(response_text, key):
+    """Parse an LLM response, returning the section string or a list of issues."""
     try:
         data = json5.loads(response_text)
-    except json5.JSONDecodeError as error:
+    except ValueError as error:
         return [f"Not valid JSON ({error})."]
     if not isinstance(data, dict):
         return ["JSON response must be an object."]
-    missing_keys = [key for key in DIFF_SUMMARY_KEYS if key not in data]
-    if missing_keys:
-        return ["JSON object must contain the keys: " + ", ".join(missing_keys) + "."]
-    issues = [
-        f"Summary value for '{key}' must be a string."
-        for key in DIFF_SUMMARY_KEYS
-        if not isinstance(data[key], str)
-    ]
-    if issues:
-        return issues
-    return DiffSummary(cli=data["cli"], input=data["input"], output=data["output"])
+    if key not in data:
+        return [f"JSON object must contain the key {key!r}."]
+    if not isinstance(data[key], str):
+        return [f"Summary value for '{key}' must be a string."]
+    return data[key]
 
 
-def _summarize_diff(llm_config, context, max_retries):
-    """Summarize the diff between versions using the LLM, retrying on failure."""
-    if context.diff is None:
-        raise ValueError(
-            "A diff file is required to summarize the differences between versions."
-        )
-    user_prompt = _build_diff_summary_prompt(context)
+def _summarize_section(llm_config, user_prompt, key, max_retries):
+    """Summarize one aspect of the diff using the LLM, retrying on failure."""
     for attempt in range(max_retries + 1):
         response_text = _call_llm(llm_config, SYSTEM_PROMPT, user_prompt)
-        summary_or_issues = _parse_diff_summary(response_text)
-        if isinstance(summary_or_issues, DiffSummary):
-            return summary_or_issues
-        logger.warning(f"Diff summary has issues ({summary_or_issues})")
+        summary_section = _parse_summary_section(response_text, key)
+        if isinstance(summary_section, str):
+            return summary_section
+        logger.warning(f"{key} summary has issues ({summary_section})")
         if attempt == max_retries:
             raise RuntimeError(
-                f"Failed to summarize the diff after {max_retries + 1} attempts."
+                f"Failed to summarize the {key} diff after {max_retries + 1} attempts."
             )
-        feedback = "\n".join(f"- {issue}" for issue in summary_or_issues)
+        feedback = "\n".join(f"- {issue}" for issue in summary_section)
         user_prompt = (
             user_prompt
             + "\n\nYour previous attempt was not valid. It produced this:"
@@ -357,7 +425,7 @@ def _validate_file(entry):
     content = entry.path.read_text()
     try:
         json5.loads(content)
-    except json5.JSONDecodeError as exception:
+    except ValueError as exception:
         issues.append(f"File is not valid JSON: {entry.path} ({exception})")
     if entry.role == "INVOCATION_FILE" and INVOCATION_TEMPLATE_PATTERN.search(content):
         issues.append(
@@ -374,10 +442,11 @@ def _format_diff_summary(summary, sections=None):
     """Format selected sections of a diff summary for a prompt."""
     if sections is None:
         sections = DIFF_SUMMARY_KEYS
+    if len(sections) == 0:
+        return None
     section_labels = {
         "cli": "CLI",
-        "input": "Pipeline inputs",
-        "output": "Pipeline outputs",
+        "output_files": "Output files",
     }
     parts = ["Here is the summary of the differences between the versions:"]
     for key in sections:
@@ -441,15 +510,17 @@ def _build_curation_prompt(context, entry):
             f"to follow:\n{reference_path.read_text()}."
         ),
     ]
-    if context.diff_summary is not None:
-        sections.append(
-            _format_diff_summary(
-                context.diff_summary,
-                DIFF_SUMMARY_SECTIONS_BY_ROLE.get(entry.role),
+    sections_for_role = DIFF_SUMMARY_SECTIONS_BY_ROLE.get(entry.role)
+    if sections_for_role:
+        if context.diff_summary is None:
+            raise ValueError(
+                "Diff summary is required when a reference file is present."
             )
+        formatted_diff_summary = _format_diff_summary(
+            context.diff_summary, sections_for_role
         )
-    else:
-        raise ValueError("Diff summary is required when a reference file is present.")
+        if formatted_diff_summary is not None:
+            sections.append(formatted_diff_summary)
     if entry.role != "CONFIG_FILE" and context.new_variables:
         variable_list = "\n".join(
             f"- {name}: {description}"
@@ -474,7 +545,7 @@ def _validate_config_file(context):
         return [f"File not found: {config_path}"]
     try:
         json5.loads(content)
-    except json5.JSONDecodeError as error:
+    except ValueError as error:
         return [f"File is not valid JSON: {config_path} ({error})"]
     try:
         _read_config(context.new_config_dir)
@@ -600,7 +671,7 @@ def update_config_with_llm(
 
     context = _build_context(config_dir, reference_version, diff_path)
     context.substitutions = _read_substitutions_reference(substitutions_reference_path)
-    context.diff_summary = _summarize_diff(llm_config, context, max_retries)
+    context.diff_summary = LazyDiffSummary(llm_config, context, max_retries)
     _curate_config_file(llm_config, context, max_retries)
     _refresh_context_from_config(context)
     _curate_config_files(llm_config, context, max_retries)
