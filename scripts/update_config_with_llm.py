@@ -21,7 +21,11 @@ ENV_LLM_API_KEY = "LLM_API_KEY"
 ENV_LLM_MODEL = "LLM_MODEL"
 ENV_LLM_BASE_URL = "LLM_BASE_URL"
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DEFAULT_SUBSTITUTIONS_REFERENCE = REPO_ROOT / "data" / "substitutions_reference.json"
 DEFAULT_N_MAX_RETRIES = 3
+DEFAULT_LOG_LEVEL = "INFO"
 
 # pipeline config file
 CONFIG_FILENAME = "config.json"
@@ -57,17 +61,17 @@ SYSTEM_PROMPT = (
     "You are well-versed in the open neuroinformatics ecosystem and familiar with "
     "standard pipelines in the field. "
     "You always follow the user's instructions exactly and "
-    "always output only valid JSON without markdown, explanations, or code fences. "
+    "always output only valid JSON5 content ('//' comments are allowed) "
+    "without markdown, explanations, or code fences. Keep all comments in the output."
 )
 
 ROLE_GUIDANCE = {
     "INVOCATION_FILE": (
         "This is a Boutiques invocation file for the pipeline's descriptor. "
         "Provide a concrete value for every input, replacing placeholders "
-        "such as 'example_<name>' and '/path/to/<name>'. Use Nipoppy "
-        "template variables such as "
-        "[[NIPOPPY_DPATH_BIDS]], [[NIPOPPY_DPATH_PIPELINE_OUTPUT]], and "
-        "[[NIPOPPY_PARTICIPANT_ID]] for dataset paths when appropriate."
+        "such as 'example_<name>' and '/path/to/<name>'. Use the Nipoppy "
+        "template variables in the substitutions section below for dataset "
+        "paths. Never hardcode paths."
     ),
     "HPC_CONFIG_FILE": (
         "This is a job scheduler configuration file. Provide sensible values "
@@ -85,6 +89,24 @@ ROLE_GUIDANCE = {
         "to CONTAINER_CONFIG (for example BIND_PATHS and ENV_VARS) and to "
         "VARIABLES. Prefer reusing existing variables from the reference file."
     ),
+}
+
+# sections of the substitutions reference relevant to each curated file role
+SUBSTITUTIONS_SECTIONS_BY_ROLE = {
+    "INVOCATION_FILE": ("common-substitutions", "pipeline-configuration-files"),
+    "TRACKER_CONFIG_FILE": (
+        "common-substitutions",
+        "pipeline-configuration-files",
+        "tracker-configuration-files",
+    ),
+    "CONFIG_FILE": ("common-substitutions", "pipeline-configuration-files"),
+}
+
+# pipeline type to invocation-file substitution section
+PIPELINE_TYPE_SUBSTITUTIONS_SECTIONS = {
+    "bidsification": "bidsification-pipeline-invocation-files",
+    "processing": "processing-pipeline-invocation-files",
+    "extraction": "extraction-pipeline-invocation-files",
 }
 
 
@@ -131,6 +153,7 @@ class Context:
     template_config: dict
     diff: str | None
     diff_summary: DiffSummary | None = None
+    substitutions: dict | None = None
 
 
 def _get_llm_config_from_env():
@@ -228,6 +251,13 @@ def _read_diff_file(diff_path: str | Path | None):
     if diff_path is None:
         return None
     return Path(diff_path).read_text()
+
+
+def _read_substitutions_reference(path: str | Path | None = None):
+    """Read the substitutions reference JSON file."""
+    if path is None:
+        path = DEFAULT_SUBSTITUTIONS_REFERENCE
+    return json.loads(Path(path).read_text())
 
 
 def _build_context(config_dir, reference_version, diff_path=None):
@@ -356,6 +386,29 @@ def _format_diff_summary(summary, sections=None):
     return "\n".join(parts)
 
 
+def _substitutions_section(context, role):
+    """Format the substitutions relevant to a file role for a prompt."""
+    if context.substitutions is None:
+        return None
+    section_names = list(SUBSTITUTIONS_SECTIONS_BY_ROLE.get(role, ()))
+    if role == "INVOCATION_FILE":
+        section_names.append(
+            PIPELINE_TYPE_SUBSTITUTIONS_SECTIONS[context.pipeline_type]
+        )
+    if not section_names:
+        return None
+    sections = context.substitutions["sections"]
+    missing = [name for name in section_names if name not in sections]
+    if missing:
+        raise ValueError(
+            f"Substitutions reference is missing section(s): {', '.join(missing)}."
+        )
+    bullets = [bullet for name in section_names for bullet in sections[name]]
+    return "Nipoppy substitutions available):\n" + "\n".join(
+        f"- {bullet}" for bullet in bullets
+    )
+
+
 def _build_curation_prompt(context, entry):
     """Build the LLM prompt to curate a single config file."""
     if entry.role == "CONFIG_FILE":
@@ -402,6 +455,9 @@ def _build_curation_prompt(context, entry):
             "Reserved variables defined in config.json (usable as [[VARIABLE]]):\n"
             f"{variable_list}"
         )
+    substitutions_text = _substitutions_section(context, entry.role)
+    if substitutions_text is not None:
+        sections.append(substitutions_text)
     return "\n\n".join(sections)
 
 
@@ -528,6 +584,7 @@ def update_config_with_llm(
     reference_version: str,
     max_retries: int = DEFAULT_N_MAX_RETRIES,
     diff_path: str | Path | None = None,
+    substitutions_reference_path: str | Path | None = None,
 ):
     """Update pipeline config files using an LLM."""
     llm_config = _get_llm_config_from_env()
@@ -538,6 +595,7 @@ def update_config_with_llm(
     logger.info(f"Found config directory: {config_dir}")
 
     context = _build_context(config_dir, reference_version, diff_path)
+    context.substitutions = _read_substitutions_reference(substitutions_reference_path)
     context.diff_summary = _summarize_diff(llm_config, context, max_retries)
     _curate_config_file(llm_config, context, max_retries)
     _refresh_context_from_config(context)
@@ -575,7 +633,7 @@ def _build_parser():
         "--max-retries",
         type=int,
         default=DEFAULT_N_MAX_RETRIES,
-        help="Maximum number of retries when validation fails.",
+        help=f"Maximum number of retries when validation fails. Default: {DEFAULT_N_MAX_RETRIES}.",
     )
     parser.add_argument(
         "--diff-file",
@@ -586,10 +644,19 @@ def _build_parser():
         ),
     )
     parser.add_argument(
+        "--substitutions-reference",
+        type=Path,
+        default=DEFAULT_SUBSTITUTIONS_REFERENCE,
+        help=(
+            "Path to the Nipoppy substitutions reference JSON file."
+            f"Default: {DEFAULT_SUBSTITUTIONS_REFERENCE}."
+        ),
+    )
+    parser.add_argument(
         "--log-level",
-        default="INFO",
+        default=DEFAULT_LOG_LEVEL,
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        help="Logging level.",
+        help=f"Logging level. Default: {DEFAULT_LOG_LEVEL}.",
     )
     return parser
 
@@ -605,6 +672,7 @@ def main():
         reference_version=args.reference_version,
         max_retries=args.max_retries,
         diff_path=args.diff_file,
+        substitutions_reference_path=args.substitutions_reference,
     )
 
 
