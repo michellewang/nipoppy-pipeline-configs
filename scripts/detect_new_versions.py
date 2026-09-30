@@ -17,8 +17,9 @@ REPO_KEY = "github-repo"
 VERSION_SOURCE_KEY = "version-source"
 EXISTING_VERSIONS_KEY = "existing-versions"
 
-# additional key in output file
+# additional keys in output file
 VERSION_KEY = "version"
+REFERENCE_VERSION_KEY = "reference-version"
 
 
 class VersionSource(str, Enum):
@@ -74,13 +75,18 @@ def _parse_version(raw_version):
 
 
 def _get_latest_existing_version(pipeline):
-    """Get the last checked version from the pipeline info."""
-    existing_versions = filter(
-        None, [_parse_version(v) for v in pipeline[EXISTING_VERSIONS_KEY]]
-    )
-    if not existing_versions:
-        return None
-    return max(existing_versions)
+    """Get the last checked version from the pipeline info.
+
+    Returns the parsed version and the raw version string.
+    """
+    version_entries = []
+    for raw_version in pipeline[EXISTING_VERSIONS_KEY]:
+        parsed_version = _parse_version(raw_version)
+        if parsed_version is not None:
+            version_entries.append((parsed_version, raw_version))
+    if not version_entries:
+        return None, None
+    return max(version_entries, key=lambda entry: entry[0])
 
 
 def _build_version_entries(raw_versions):
@@ -113,7 +119,9 @@ def _get_matrix_entries(pipeline):
     if not version_entries:
         raise RuntimeError(f"No versions found for repo {repo!r}.")
 
-    latest_existing_version = _get_latest_existing_version(pipeline)
+    latest_existing_version, latest_existing_raw = _get_latest_existing_version(
+        pipeline
+    )
     if latest_existing_version is None:
         new_versions = version_entries[-1:]
     else:
@@ -129,6 +137,8 @@ def _get_matrix_entries(pipeline):
     for _, raw in new_versions:
         matrix_entry = pipeline.copy()
         matrix_entry[VERSION_KEY] = str(raw)
+        if latest_existing_raw is not None:
+            matrix_entry[REFERENCE_VERSION_KEY] = latest_existing_raw
         yield matrix_entry
 
 
