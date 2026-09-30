@@ -6,6 +6,7 @@ pipelines:
     parser-type: argparse
     parser-location: fmriprep.cli.parser:_build_parser
     docker-image: nipreps/fmriprep
+    source-code-directory: fmriprep
     existing-versions:
       - 20.2.7
       - 23.1.3
