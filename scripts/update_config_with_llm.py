@@ -12,6 +12,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+import json5
 from nipoppy.config.pipeline import BasePipelineConfig
 from nipoppy.pipeline_validation import check_pipeline_bundle
 
@@ -84,10 +85,13 @@ ROLE_GUIDANCE = {
     ),
     "CONFIG_FILE": (
         "This is the main pipeline configuration file. Keep the NAME, VERSION, "
-        "PIPELINE_TYPE, and SCHEMA_VERSION fields unchanged, and make the STEPS "
-        "field match the reference config's STEPS exactly. Make changes only "
-        "to CONTAINER_CONFIG (for example BIND_PATHS and ENV_VARS) and to "
+        "PIPELINE_TYPE, and SCHEMA_VERSION fields unchanged. Make changes only to "
+        "CONTAINER_CONFIG (for example BIND_PATHS and ENV_VARS), STEPS and "
         "VARIABLES. Prefer reusing existing variables from the reference file."
+        "The STEPS field must have the same number of steps as the reference file, "
+        "with the same step names, but file names should have the .json5 extension "
+        "(not .json) and other non-file fields should be kept as they are unless "
+        "the reference file explicitly defines a value."
     ),
 }
 
@@ -197,7 +201,7 @@ def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request) as response:
-            response_body = json.loads(response.read().decode())
+            response_body = json5.loads(response.read().decode())
     except urllib.error.HTTPError as error:
         response_body = error.read().decode()
         raise RuntimeError(
@@ -214,7 +218,7 @@ def _read_config(config_dir):
     config_path = Path(config_dir) / CONFIG_FILENAME
     if not config_path.is_file():
         raise FileNotFoundError(f"Config file not found at {config_path}.")
-    return BasePipelineConfig(**json.loads(config_path.read_text()))
+    return BasePipelineConfig(**json5.loads(config_path.read_text()))
 
 
 def _file_key(step_name, role):
@@ -257,14 +261,14 @@ def _read_substitutions_reference(path: str | Path | None = None):
     """Read the substitutions reference JSON file."""
     if path is None:
         path = DEFAULT_SUBSTITUTIONS_REFERENCE
-    return json.loads(Path(path).read_text())
+    return json5.loads(Path(path).read_text())
 
 
 def _build_context(config_dir, reference_version, diff_path=None):
     """Build the prompt context from reference configs and pipeline metadata."""
     config_dir = Path(config_dir)
     config = _read_config(config_dir)
-    template_config = json.loads((config_dir / CONFIG_FILENAME).read_text())
+    template_config = json5.loads((config_dir / CONFIG_FILENAME).read_text())
     reference_dir, reference_files = _resolve_reference(
         config, config_dir, reference_version
     )
@@ -302,8 +306,8 @@ def _build_diff_summary_prompt(context):
 def _parse_diff_summary(response_text):
     """Parse an LLM response, returning the DiffSummary or a list of issues."""
     try:
-        data = json.loads(response_text)
-    except json.JSONDecodeError as error:
+        data = json5.loads(response_text)
+    except json5.JSONDecodeError as error:
         return [f"Not valid JSON ({error})."]
     if not isinstance(data, dict):
         return ["JSON response must be an object."]
@@ -352,8 +356,8 @@ def _validate_file(entry):
     issues = []
     content = entry.path.read_text()
     try:
-        json.loads(content)
-    except json.JSONDecodeError as exception:
+        json5.loads(content)
+    except json5.JSONDecodeError as exception:
         issues.append(f"File is not valid JSON: {entry.path} ({exception})")
     if entry.role == "INVOCATION_FILE" and INVOCATION_TEMPLATE_PATTERN.search(content):
         issues.append(
@@ -469,20 +473,20 @@ def _validate_config_file(context):
     except FileNotFoundError:
         return [f"File not found: {config_path}"]
     try:
-        json.loads(content)
-    except json.JSONDecodeError as error:
+        json5.loads(content)
+    except json5.JSONDecodeError as error:
         return [f"File is not valid JSON: {config_path} ({error})"]
     try:
         _read_config(context.new_config_dir)
     except Exception as error:
         return [f"Config file is invalid: {config_path} ({error})"]
-    data = json.loads(content)
+    data = json5.loads(content)
     issues = [
         f"Config field '{field}' must remain unchanged."
         for field in IMMUTABLE_CONFIG_FIELDS
         if data.get(field) != context.template_config.get(field)
     ]
-    reference_data = json.loads(
+    reference_data = json5.loads(
         (context.reference_config_dir / CONFIG_FILENAME).read_text()
     )
     if data.get("STEPS") != reference_data.get("STEPS"):
@@ -538,7 +542,7 @@ def _curate_config_file(llm_config, context, max_retries):
 
 
 def _refresh_context_from_config(context):
-    """Refresh context metadata from the curated config.json."""
+    """Refresh context metadata from the curated config.json5."""
     try:
         config = _read_config(context.new_config_dir)
     except Exception as error:
@@ -633,7 +637,7 @@ def _build_parser():
         "--max-retries",
         type=int,
         default=DEFAULT_N_MAX_RETRIES,
-        help=f"Maximum number of retries when validation fails. Default: {DEFAULT_N_MAX_RETRIES}.",
+        help=f"Maximum number of retries when validation fails. Default: {DEFAULT_N_MAX_RETRIES}.",  # noqa: E501
     )
     parser.add_argument(
         "--diff-file",
