@@ -15,7 +15,7 @@ from pathlib import Path
 
 import json5
 from nipoppy.config.pipeline import BasePipelineConfig
-from nipoppy.pipeline_validation import check_pipeline_bundle
+from nipoppy.pipeline_validation import PIPELINE_TYPE_TO_CLASS, check_pipeline_bundle
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,9 @@ STEP_FILE_KEYS = [
     "HPC_CONFIG_FILE",
     "TRACKER_CONFIG_FILE",
 ]
+
+# extension that curated step files (other than the descriptor) must have
+STEP_FILE_EXTENSION = ".json5"
 
 # config fields that must be kept identical to the template
 IMMUTABLE_CONFIG_FIELDS = ("NAME", "VERSION", "PIPELINE_TYPE", "SCHEMA_VERSION")
@@ -73,7 +76,8 @@ ROLE_GUIDANCE = {
         "Provide a concrete value for every input, replacing placeholders "
         "such as 'example_<name>' and '/path/to/<name>'. Use the Nipoppy "
         "template variables in the substitutions section below for dataset "
-        "paths. Never hardcode paths."
+        "paths. Never hardcode paths. Do not include optional fields if the value is "
+        "the same as the default in the descriptor."
     ),
     "HPC_CONFIG_FILE": (
         "This is a job scheduler configuration file. Provide sensible values "
@@ -91,8 +95,9 @@ ROLE_GUIDANCE = {
         "VARIABLES. Prefer reusing existing variables from the reference file."
         "The STEPS field must have the same number of steps as the reference file, "
         "with the same step names, but file names should have the .json5 extension "
-        "(not .json) and other non-file fields should be kept as they are unless "
-        "the reference file explicitly defines a value."
+        "(except DESCRIPTOR_FILE which should keep the same extension) and other "
+        "non-file fields should be kept as they are unless the reference file "
+        "explicitly defines a value."
     ),
 }
 
@@ -254,7 +259,9 @@ def _read_config(config_dir):
     config_path = Path(config_dir) / CONFIG_FILENAME
     if not config_path.is_file():
         raise FileNotFoundError(f"Config file not found at {config_path}.")
-    return BasePipelineConfig(**json5.loads(config_path.read_text()))
+    data = json5.loads(config_path.read_text())
+    config = BasePipelineConfig(**data)
+    return PIPELINE_TYPE_TO_CLASS[config.PIPELINE_TYPE](**data)
 
 
 def _file_key(step_name, role):
@@ -378,7 +385,8 @@ def _build_output_files_summary_prompt(context):
         "Summarize in detail the changes in this diff that relate to the output files "
         "produced by the pipeline (for example, new, removed, or renamed output "
         'files). Produce a JSON response with key "output_files", whose value is a '
-        "string. If there are no relevant changes, report 'No changes'."
+        "string. Always include file paths or file path patterns in your summary. "
+        "If there are no relevant changes, report 'No changes'."
     )
 
 
@@ -504,6 +512,7 @@ def _build_curation_prompt(context, entry):
             "Here is the current content of the file whose content should be replaced:"
             f"\n{entry.path.read_text()}"
         ),
+        "\nPreserve top-level comments in this file. Add new comments as needed. ",
         ROLE_GUIDANCE[entry.role],
         (
             "Here is the reference file from a previous version "
@@ -560,8 +569,108 @@ def _validate_config_file(context):
     reference_data = json5.loads(
         (context.reference_config_dir / CONFIG_FILENAME).read_text()
     )
-    if data.get("STEPS") != reference_data.get("STEPS"):
-        issues.append("Config field 'STEPS' must match the reference config.")
+    issues.extend(
+        _validate_steps(context, data.get("STEPS", []), reference_data.get("STEPS", []))
+    )
+    return issues
+
+
+def _validate_steps(context, steps, reference_steps):
+    """Check the curated ``steps`` against ``reference_steps`` and the template.
+
+    Returns a list of issues.
+    """
+    if len(steps) != len(reference_steps):
+        return [
+            f"Config field 'STEPS' is missing or has {len(steps)} elements, "
+            f"but the reference config has {len(reference_steps)} elements."
+        ]
+    template_steps = context.template_config.get("STEPS", [])
+    issues = []
+    for i_step, (step, reference_step) in enumerate(zip(steps, reference_steps)):
+        label = f"STEPS[{i_step}]"
+        if step.get("NAME") != reference_step.get("NAME"):
+            issues.append(
+                f"{label}.NAME must be {reference_step.get('NAME')!r} like in the "
+                f"reference config, got {step.get('NAME')!r}."
+            )
+        issues.extend(_validate_step_descriptor(context, step, label))
+        issues.extend(_validate_step_files(step, reference_step, label))
+        # Steps beyond the template only have the reference to compare with.
+        template_step = template_steps[i_step] if i_step < len(template_steps) else None
+        issues.extend(_validate_step_fields(step, reference_step, template_step, label))
+    return issues
+
+
+def _validate_step_descriptor(context, step, label):
+    """Check that the step's DESCRIPTOR_FILE exists in the new config directory.
+
+    Returns a list of issues.
+    """
+    # The descriptor is not curated, so it must point to the existing file.
+    descriptor_file = step.get("DESCRIPTOR_FILE")
+    if descriptor_file is None or (context.new_config_dir / descriptor_file).is_file():
+        return []
+    existing = sorted(path.name for path in context.new_config_dir.glob("*.json"))
+    return [
+        f"{label}.DESCRIPTOR_FILE: {descriptor_file!r} not found. "
+        f"Existing .json files: {existing}."
+    ]
+
+
+def _validate_step_files(step, reference_step, label):
+    """Check the step's curated file names against ``reference_step``.
+
+    Each file must be set if and only if the reference sets it, keep the reference
+    base name and use the curated file extension. Returns a list of issues.
+    """
+    issues = []
+    for key in STEP_FILE_KEYS:
+        file_name = step.get(key)
+        reference_file_name = reference_step.get(key)
+        if (file_name is None) != (reference_file_name is None):
+            expected = "unset" if reference_file_name is None else "set"
+            issues.append(
+                f"{label}.{key} must be {expected} like in the reference config."
+            )
+            continue
+        if file_name is None:
+            continue
+        reference_stem = Path(reference_file_name).stem
+        if Path(file_name).stem != reference_stem:
+            issues.append(
+                f"{label}.{key}: expected base name {reference_stem!r} like in "
+                f"the reference config, got {file_name!r}."
+            )
+        if Path(file_name).suffix != STEP_FILE_EXTENSION:
+            issues.append(
+                f"{label}.{key} must have a {STEP_FILE_EXTENSION} extension, "
+                f"got {file_name!r}."
+            )
+    return issues
+
+
+def _validate_step_fields(step, reference_step, template_step, label):
+    """Check the step's non-file fields against the reference and template steps.
+
+    A field must have the reference value if the reference sets it, and otherwise
+    the template value. If ``template_step`` is None, only fields set in the
+    reference are checked. Returns a list of issues.
+    """
+    checked_keys = {"NAME", "DESCRIPTOR_FILE", *STEP_FILE_KEYS}
+    all_keys = step.keys() | reference_step.keys() | (template_step or {}).keys()
+    issues = []
+    for key in sorted(all_keys - checked_keys):
+        if key in reference_step:
+            expected_value = reference_step[key]
+        elif template_step is not None:
+            expected_value = template_step.get(key)
+        else:
+            continue
+        if step.get(key) != expected_value:
+            issues.append(
+                f"{label}.{key} must be {expected_value!r}, got {step.get(key)!r}."
+            )
     return issues
 
 
