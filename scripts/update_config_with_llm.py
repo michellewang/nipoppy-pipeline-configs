@@ -42,6 +42,12 @@ STEP_FILE_KEYS = [
 # extension that curated step files (other than the descriptor) must have
 STEP_FILE_EXTENSION = ".json5"
 
+# step file that keeps the reference file name and content
+PYBIDS_IGNORE_FILE_KEY = "PYBIDS_IGNORE_FILE"
+
+# step files copied from the reference version instead of being curated by the LLM
+COPIED_STEP_FILE_KEYS = ("HPC_CONFIG_FILE", PYBIDS_IGNORE_FILE_KEY)
+
 # config fields that must be kept identical to the template
 IMMUTABLE_CONFIG_FIELDS = ("NAME", "VERSION", "PIPELINE_TYPE", "SCHEMA_VERSION")
 
@@ -95,7 +101,8 @@ ROLE_GUIDANCE = {
         "VARIABLES. Prefer reusing existing variables from the reference file."
         "The STEPS field must have the same number of steps as the reference file, "
         "with the same step names, but file names should have the .json5 extension "
-        "(except DESCRIPTOR_FILE which should keep the same extension) and other "
+        "(except DESCRIPTOR_FILE and PYBIDS_IGNORE_FILE, which should keep the "
+        "same file name) and other "
         "non-file fields should be kept as they are unless the reference file "
         "explicitly defines a value."
     ),
@@ -274,7 +281,7 @@ def _enumerate_step_files(config, config_dir):
     files = {}
     for step in config.STEPS:
         step_name = step.NAME
-        for role in STEP_FILE_KEYS:
+        for role in [*STEP_FILE_KEYS, PYBIDS_IGNORE_FILE_KEY]:
             template = getattr(step, role, None)
             if template is None:
                 continue
@@ -735,7 +742,7 @@ def _refresh_context_from_config(context):
 def _curate_config_files(llm_config, context, max_retries):
     """Curate the step config files using the LLM, retrying on validation failures."""
     for entry in context.new_files.values():
-        if entry.role == "HPC_CONFIG_FILE":
+        if entry.role in COPIED_STEP_FILE_KEYS:
             _copy_reference_file(context, entry)
             continue
         logger.info(
