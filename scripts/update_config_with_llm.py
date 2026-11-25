@@ -773,8 +773,8 @@ def _validate_output(context):
 def update_config_with_llm(
     config_dir: str | Path,
     reference_version: str,
+    diff_path: str | Path,
     max_retries: int = DEFAULT_N_MAX_RETRIES,
-    diff_path: str | Path | None = None,
     substitutions_reference_path: str | Path | None = None,
 ):
     """Update pipeline config files using an LLM."""
@@ -784,6 +784,8 @@ def update_config_with_llm(
     if not (config_dir / "config.json").is_file():
         raise FileNotFoundError(f"config.json not found in {config_dir}.")
     logger.info(f"Found config directory: {config_dir}")
+    if diff_path is None or not Path(diff_path).is_file():
+        raise FileNotFoundError(f"Diff file not found: {diff_path}.")
 
     context = _build_context(config_dir, reference_version, diff_path)
     context.substitutions = _read_substitutions_reference(substitutions_reference_path)
@@ -829,6 +831,7 @@ def _build_parser():
     parser.add_argument(
         "--diff-file",
         type=Path,
+        required=True,
         help=(
             "Path to a file with the diff between the reference version and the "
             "current version."
