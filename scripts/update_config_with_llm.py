@@ -21,6 +21,7 @@ from nipoppy.config.pipeline import BasePipelineConfig
 from nipoppy.config.schema import ensure_schema_version_exists
 from nipoppy.config.tracker import TrackerConfig
 from nipoppy.env import ConfigType
+from nipoppy.layout import DatasetLayout
 from nipoppy.pipeline_validation import PIPELINE_TYPE_TO_CLASS, check_pipeline_bundle
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ LLM_RETRY_DELAY_SECONDS = 10
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 
 # pipeline config file
-CONFIG_FILENAME = "config.json"
+CONFIG_FILENAME = DatasetLayout.fname_pipeline_config
 
 # step file names that are referenced in a pipeline config
 STEP_FILE_KEYS = [
@@ -716,7 +717,8 @@ def _build_curation_prompt(context, entry):
             for name, description in context.new_variables.items()
         )
         sections.append(
-            "Reserved variables defined in config.json (usable as [[VARIABLE]]):\n"
+            f"Reserved variables defined in {CONFIG_FILENAME} "
+            "(usable as [[VARIABLE]]):\n"
             f"{variable_list}"
         )
     substitutions_text = _substitutions_section(context, entry.role)
