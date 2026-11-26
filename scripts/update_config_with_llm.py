@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -17,6 +18,9 @@ from pathlib import Path
 
 import json5
 from nipoppy.config.pipeline import BasePipelineConfig
+from nipoppy.config.schema import ensure_schema_version_exists
+from nipoppy.config.tracker import TrackerConfig
+from nipoppy.env import ConfigType
 from nipoppy.pipeline_validation import PIPELINE_TYPE_TO_CLASS, check_pipeline_bundle
 
 logger = logging.getLogger(__name__)
@@ -152,6 +156,8 @@ class FileEntry:
     role: str
     path: Path
     step_name: str
+    # descriptor of the step, used to validate invocation files
+    descriptor_path: Path | None = None
 
 
 class LazyDiffSummary:
@@ -346,13 +352,19 @@ def _enumerate_step_files(config, config_dir):
     files = {}
     for step in config.STEPS:
         step_name = step.NAME
+        descriptor_path = None
+        if step.DESCRIPTOR_FILE is not None:
+            descriptor_path = Path(config_dir) / str(step.DESCRIPTOR_FILE)
         for role in [*STEP_FILE_KEYS, PYBIDS_IGNORE_FILE_KEY]:
             file_name = getattr(step, role, None)
             if file_name is None:
                 continue
             file_path = Path(config_dir) / str(file_name)
             files[_file_key(step_name, role)] = FileEntry(
-                role=role, path=file_path, step_name=step_name
+                role=role,
+                path=file_path,
+                step_name=step_name,
+                descriptor_path=descriptor_path,
             )
     return files
 
@@ -500,13 +512,22 @@ def _summarize_section(llm_config, user_prompt, key, max_retries):
 
 
 def _validate_file(entry):
-    """Check a single curated file for structural issues."""
+    """Check a single curated file and return a list of issues.
+
+    Invocation files are checked against the step's descriptor, and tracker config
+    files against the Nipoppy tracker schema.
+    """
     issues = []
     content = entry.path.read_text()
     try:
-        json5.loads(content)
+        data = json5.loads(content)
     except ValueError as exception:
         issues.append(f"File is not valid JSON: {entry.path} ({exception})")
+        return issues
+    if entry.role == "INVOCATION_FILE" and entry.descriptor_path is not None:
+        issues.extend(_check_invocation(data, entry))
+    elif entry.role == "TRACKER_CONFIG_FILE":
+        issues.extend(_check_tracker_config(data, entry))
     if entry.role == "INVOCATION_FILE" and INVOCATION_PLACEHOLDER_PATTERN.search(
         content
     ):
@@ -516,6 +537,42 @@ def _validate_file(entry):
             f"Tracker config file contains unfilled example placeholders: {entry.path}"
         )
     return issues
+
+
+def _check_invocation(invocation, entry):
+    """Check ``invocation`` against the descriptor of ``entry`` with Boutiques.
+
+    Returns a list of issues.
+    """
+    # bosh cannot read JSON5, so the invocation is passed as a JSON string
+    process = subprocess.run(
+        [
+            "bosh",
+            "invocation",
+            "--invocation",
+            json.dumps(invocation),
+            str(entry.descriptor_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if process.returncode == 0:
+        return []
+    output = "\n".join(text for text in (process.stdout, process.stderr) if text)
+    return [f"Invocation file {entry.path} is invalid:\n{output.strip()}"]
+
+
+def _check_tracker_config(tracker_config, entry):
+    """Check ``tracker_config`` against the Nipoppy tracker schema.
+
+    Returns a list of issues.
+    """
+    try:
+        TrackerConfig(**tracker_config)
+        ensure_schema_version_exists(entry.path, ConfigType.TRACKER, strict=True)
+    except Exception as exception:
+        return [f"Tracker config file {entry.path} is invalid:\n{exception}"]
+    return []
 
 
 def _format_diff_summary(summary, sections=None):
