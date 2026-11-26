@@ -429,6 +429,13 @@ def _read_descriptor_path(config, config_dir):
     return None
 
 
+def _normalized_json_lines(path):
+    """Return the JSON in ``path`` with sorted keys and fixed indentation, as lines."""
+    return json.dumps(
+        json5.loads(path.read_text()), indent=2, sort_keys=True
+    ).splitlines()
+
+
 def _descriptor_diff(reference_dir, reference_config, config_dir, config):
     """Build a unified diff of the pipeline descriptors between versions.
 
@@ -440,8 +447,8 @@ def _descriptor_diff(reference_dir, reference_config, config_dir, config):
         return None
     return "\n".join(
         difflib.unified_diff(
-            reference_path.read_text().splitlines(),
-            new_path.read_text().splitlines(),
+            _normalized_json_lines(reference_path),
+            _normalized_json_lines(new_path),
             fromfile=str(reference_path),
             tofile=str(new_path),
             lineterm="",
