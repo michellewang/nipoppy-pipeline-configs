@@ -40,12 +40,18 @@ jobs:
     env:
       PIPELINE_REPO_DIR: ${{ matrix.name }}
       PIPELINE_CONFIGS_REPO_DIR: nipoppy-pipeline-configs
+      # paths below should be outside the configs repo,
+      STARTING_CONFIG_DIR: starting-config
+      DIFF_FILENAME: source-code.diff
+      REFERENCE_CONFIG_DIR: nipoppy-pipeline-configs/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.reference-version }}
+      OUTPUT_CONFIG_DIR: nipoppy-pipeline-configs/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           repository: ${{ matrix.github-repo }}
           ref: ${{ matrix.version }}
           path: ${{ env.PIPELINE_REPO_DIR }}
+          fetch-depth: 0 # tags of both versions are needed for the source code diff
       - name: Get Python version
         id: get-python-version
         run: | # TODO some error handling if pyproject.toml is missing
@@ -77,15 +83,35 @@ jobs:
         run: |
           pip install nipoppy@git+https://github.com/michellewang/nipoppy.git@bosh_cli_only
           pip install boutiques@git+https://github.com/childmindresearch/boutiques_next.git
-      - name: Generate config files
+          pip install json5
+      - name: Generate starting config files
         run: |
           nipoppy pipeline create \
             --type ${{ matrix.pipeline-type }} \
             --source-descriptor ${{ env.DESCRIPTOR_FILENAME }} \
-            ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}
+            ${{ env.STARTING_CONFIG_DIR }}
           # TODO remove
-          tree ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}
-          cat ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}/config.json
+          tree ${{ env.STARTING_CONFIG_DIR }}
+          cat ${{ env.STARTING_CONFIG_DIR }}/config.json
+      - name: Create source code diff file
+        run: |
+          python ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/scripts/create_diff_file.py \
+            --repo-path ${{ env.PIPELINE_REPO_DIR }} \
+            --reference-version ${{ matrix.reference-version }} \
+            --version ${{ matrix.version }} \
+            --source-code-directory ${{ matrix.source-code-directory }} \
+            --output-path ${{ env.DIFF_FILENAME }}
+      - name: Curate config files with an LLM
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+        run: |
+          python ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/scripts/update_config_with_llm.py \
+            ${{ env.STARTING_CONFIG_DIR }} \
+            --output-dir ${{ env.OUTPUT_CONFIG_DIR }} \
+            --reference-dir ${{ env.REFERENCE_CONFIG_DIR }} \
+            --diff-file ${{ env.DIFF_FILENAME }}
       - name: Open PR
         uses: peter-evans/create-pull-request@v8
         with:
