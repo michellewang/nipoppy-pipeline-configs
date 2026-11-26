@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from enum import Enum
@@ -14,6 +15,7 @@ from packaging.version import InvalidVersion, Version
 # keys in pipeline info file
 PIPELINES_KEY = "pipelines"
 NAME_KEY = "name"
+PIPELINE_TYPE_KEY = "pipeline-type"
 REPO_KEY = "github-repo"
 VERSION_SOURCE_KEY = "version-source"
 EXISTING_VERSIONS_KEY = "existing-versions"
@@ -33,7 +35,13 @@ class VersionSource(str, Enum):
 def _validate_pipeline_info(pipeline):
     """Validate the pipeline info dictionary."""
     missing_keys = []
-    for required_key in [NAME_KEY, REPO_KEY, VERSION_SOURCE_KEY, EXISTING_VERSIONS_KEY]:
+    for required_key in [
+        NAME_KEY,
+        PIPELINE_TYPE_KEY,
+        REPO_KEY,
+        VERSION_SOURCE_KEY,
+        EXISTING_VERSIONS_KEY,
+    ]:
         if required_key not in pipeline:
             missing_keys.append(required_key)
     if missing_keys:
@@ -65,6 +73,16 @@ def _fetch_versions(repo, version_source):
     )
 
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def _warn(message):
+    """Print ``message`` as a warning, as an annotation when run in GitHub Actions."""
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        # newlines must be escaped so the whole message is in the annotation
+        escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::warning::{escaped}")
+    else:
+        print(f"Warning: {message}", file=sys.stderr)
 
 
 def _has_open_pull_request(branch):
@@ -154,11 +172,32 @@ def _get_matrix_entries(pipeline):
         yield matrix_entry
 
 
-def detect_new_versions(config_path, output_path, pr_branch_prefix=None):
+def _skip_reason(entry, pr_branch_prefix, pipelines_dir):
+    """Return why the matrix ``entry`` should be left out, or None to keep it."""
+    name = entry[NAME_KEY]
+    version = entry[VERSION_KEY]
+    if pipelines_dir is not None:
+        config_dir = (
+            Path(pipelines_dir) / entry[PIPELINE_TYPE_KEY] / f"{name}-{version}"
+        )
+        if config_dir.exists():
+            return f"{config_dir} already exists"
+    if pr_branch_prefix is not None:
+        branch = f"{pr_branch_prefix}{name}-{version}"
+        if _has_open_pull_request(branch):
+            return f"an open pull request from {branch} already exists"
+    return None
+
+
+def detect_new_versions(
+    config_path, output_path, pr_branch_prefix=None, pipelines_dir=None
+):
     """Detect new versions of pipelines and write a job matrix file.
 
-    If ``pr_branch_prefix`` is given, versions that already have an open pull
-    request from the branch ``<pr_branch_prefix><name>-<version>`` are left out.
+    Versions are left out if ``pipelines_dir`` is given and already has the
+    config directory ``<pipeline-type>/<name>-<version>``, or if
+    ``pr_branch_prefix`` is given and an open pull request from the branch
+    ``<pr_branch_prefix><name>-<version>`` exists.
     """
     config = yaml.safe_load(config_path.read_text())
     try:
@@ -173,19 +212,14 @@ def detect_new_versions(config_path, output_path, pr_branch_prefix=None):
         _validate_pipeline_info(pipeline)
         matrix_entries.extend(_get_matrix_entries(pipeline))
 
-    if pr_branch_prefix is not None:
-        new_entries = []
-        for entry in matrix_entries:
-            branch = f"{pr_branch_prefix}{entry[NAME_KEY]}-{entry[VERSION_KEY]}"
-            if _has_open_pull_request(branch):
-                print(
-                    f"Skipping {entry[NAME_KEY]} {entry[VERSION_KEY]}: "
-                    f"an open pull request from {branch} already exists.",
-                    file=sys.stderr,
-                )
-            else:
-                new_entries.append(entry)
-        matrix_entries = new_entries
+    kept_entries = []
+    for entry in matrix_entries:
+        reason = _skip_reason(entry, pr_branch_prefix, pipelines_dir)
+        if reason is None:
+            kept_entries.append(entry)
+        else:
+            _warn(f"Skipping {entry[NAME_KEY]} {entry[VERSION_KEY]}: {reason}.")
+    matrix_entries = kept_entries
 
     _write_matrix_output(matrix_entries, output_path)
 
@@ -212,6 +246,15 @@ def _build_parser():
             "from. Versions with an open pull request are left out."
         ),
     )
+    parser.add_argument(
+        "--pipelines-dir",
+        type=Path,
+        help=(
+            "Directory with the pipeline config directories, organized as "
+            "<pipeline-type>/<name>-<version>. Versions that already have a config "
+            "directory are left out."
+        ),
+    )
     return parser
 
 
@@ -219,7 +262,9 @@ def main():
     """Run the update detection for all configured pipelines."""
     parser = _build_parser()
     args = parser.parse_args()
-    detect_new_versions(args.config_path, args.output_path, args.pr_branch_prefix)
+    detect_new_versions(
+        args.config_path, args.output_path, args.pr_branch_prefix, args.pipelines_dir
+    )
 
 
 if __name__ == "__main__":

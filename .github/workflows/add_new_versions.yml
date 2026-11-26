@@ -12,6 +12,8 @@ concurrency:
 env:
   DESCRIPTOR_FILENAME: descriptor.json
   PIPELINE_INFO_FILENAME: .pipeline_info.yml
+  # top-level directory containing pipeline config subdirectories
+  PIPELINES_DIRNAME: pipelines
   # versions with an open pull request from this branch prefix are skipped
   PR_BRANCH_PREFIX: bot/draft-
 
@@ -33,7 +35,8 @@ jobs:
         id: detect
         run: |
           python scripts/detect_new_versions.py ${{ env.PIPELINE_INFO_FILENAME }} ${GITHUB_OUTPUT} \
-            --pr-branch-prefix ${{ env.PR_BRANCH_PREFIX }}
+            --pr-branch-prefix ${{ env.PR_BRANCH_PREFIX }} \
+            --pipelines-dir ${{ env.PIPELINES_DIRNAME }}
 
   generate-config-files:
     needs: detect-new-versions
@@ -49,8 +52,6 @@ jobs:
       STARTING_CONFIG_DIR: starting-config
       DIFF_FILENAME: source-code.diff
       PR_DESCRIPTION_FILENAME: pr-description.md
-      REFERENCE_CONFIG_DIR: nipoppy-pipeline-configs/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.reference-version }}
-      OUTPUT_CONFIG_DIR: nipoppy-pipeline-configs/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -109,6 +110,8 @@ jobs:
             --output-path ${{ env.DIFF_FILENAME }}
       - name: Curate config files with an LLM
         env:
+          REFERENCE_CONFIG_DIR: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/${{ env.PIPELINES_DIRNAME }}/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.reference-version }}
+          OUTPUT_CONFIG_DIR: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/${{ env.PIPELINES_DIRNAME }}/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}

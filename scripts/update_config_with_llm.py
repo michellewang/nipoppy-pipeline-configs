@@ -1266,6 +1266,22 @@ def update_config_with_llm(
         )
 
 
+class _GitHubActionsFormatter(logging.Formatter):
+    """Format warning and error log records as GitHub Actions annotations."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        if record.levelno >= logging.ERROR:
+            command = "error"
+        elif record.levelno >= logging.WARNING:
+            command = "warning"
+        else:
+            return message
+        # newlines must be escaped so the whole message is in the annotation
+        escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        return f"::{command}::{escaped}"
+
+
 def _non_negative_int(value: str) -> int:
     """Parse ``value`` as an integer that is 0 or more, for argparse."""
     number = int(value)
@@ -1346,6 +1362,9 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
     logging.basicConfig(level=args.log_level, stream=sys.stderr)
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        for handler in logging.getLogger().handlers:
+            handler.setFormatter(_GitHubActionsFormatter(logging.BASIC_FORMAT))
 
     update_config_with_llm(
         starting_dir=args.starting_dir,
