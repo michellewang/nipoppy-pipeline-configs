@@ -250,6 +250,7 @@ class Context:
     reference_version: str
     reference_config_dir: Path
     reference_files: dict[str, FileEntry]
+    reference_config_data: dict
     starting_config: dict
     diff: str | None
     diff_summary: LazyDiffSummary | None = None
@@ -370,14 +371,23 @@ def _send_request(request):
     ) from last_error
 
 
-def _read_config(config_dir):
-    """Read and validate the pipeline config.json in a config directory."""
+def _read_config_data(config_dir):
+    """Read the pipeline config.json in ``config_dir`` as a dict."""
     config_path = Path(config_dir) / CONFIG_FILENAME
     if not config_path.is_file():
         raise FileNotFoundError(f"Config file not found at {config_path}.")
-    data = json5.loads(config_path.read_text())
+    return json5.loads(config_path.read_text())
+
+
+def _parse_config(data):
+    """Validate config ``data`` with the Nipoppy model for its pipeline type."""
     config = BasePipelineConfig(**data)
     return PIPELINE_TYPE_TO_CLASS[config.PIPELINE_TYPE](**data)
+
+
+def _read_config(config_dir):
+    """Read and validate the pipeline config.json in ``config_dir``."""
+    return _parse_config(_read_config_data(config_dir))
 
 
 def _file_key(step_name, role):
@@ -408,20 +418,6 @@ def _enumerate_step_files(config, config_dir):
                 descriptor_path=descriptor_path,
             )
     return files
-
-
-def _resolve_reference(reference_dir):
-    """Read the curated config of a previous version from ``reference_dir``.
-
-    Returns the directory path, the config and its step files.
-    """
-    reference_dir = Path(reference_dir)
-    reference_config = _read_config(reference_dir)
-    return (
-        reference_dir,
-        reference_config,
-        _enumerate_step_files(reference_config, reference_dir),
-    )
 
 
 def _read_descriptor_path(config, config_dir):
@@ -470,9 +466,11 @@ def _read_substitutions_reference(path: str | Path | None = None):
 def _build_context(config_dir, reference_dir, diff_path=None):
     """Build the prompt context from reference configs and pipeline metadata."""
     config_dir = Path(config_dir)
-    config = _read_config(config_dir)
-    starting_config = json5.loads((config_dir / CONFIG_FILENAME).read_text())
-    reference_dir, reference_config, reference_files = _resolve_reference(reference_dir)
+    reference_dir = Path(reference_dir)
+    starting_config = _read_config_data(config_dir)
+    config = _parse_config(starting_config)
+    reference_config_data = _read_config_data(reference_dir)
+    reference_config = _parse_config(reference_config_data)
     descriptor_diff = _descriptor_diff(
         reference_dir, reference_config, config_dir, config
     )
@@ -485,7 +483,8 @@ def _build_context(config_dir, reference_dir, diff_path=None):
         new_files=_enumerate_step_files(config, config_dir),
         reference_version=reference_config.VERSION,
         reference_config_dir=reference_dir,
-        reference_files=reference_files,
+        reference_files=_enumerate_step_files(reference_config, reference_dir),
+        reference_config_data=reference_config_data,
         starting_config=starting_config,
         diff=_read_diff_file(diff_path),
         descriptor_diff=descriptor_diff,
@@ -735,24 +734,24 @@ def _validate_config_file(context):
     except FileNotFoundError:
         return [f"File not found: {config_path}"]
     try:
-        json5.loads(content)
+        data = json5.loads(content)
     except ValueError as error:
         return [f"File is not valid JSON: {config_path} ({error})"]
     try:
-        _read_config(context.new_config_dir)
+        _parse_config(data)
     except Exception as error:
         return [f"Config file is invalid: {config_path} ({error})"]
-    data = json5.loads(content)
     issues = [
         f"Config field '{field}' must remain unchanged."
         for field in IMMUTABLE_CONFIG_FIELDS
         if data.get(field) != context.starting_config.get(field)
     ]
-    reference_data = json5.loads(
-        (context.reference_config_dir / CONFIG_FILENAME).read_text()
-    )
     issues.extend(
-        _validate_steps(context, data.get("STEPS", []), reference_data.get("STEPS", []))
+        _validate_steps(
+            context,
+            data.get("STEPS", []),
+            context.reference_config_data.get("STEPS", []),
+        )
     )
     return issues
 
