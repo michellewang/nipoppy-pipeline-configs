@@ -282,11 +282,16 @@ def _send_request(request):
     fail or the error cannot be retried.
     """
     for attempt in range(LLM_MAX_REQUEST_ATTEMPTS):
+        start_time = time.monotonic()
         try:
             with urllib.request.urlopen(
                 request, timeout=LLM_TIMEOUT_SECONDS
             ) as response:
-                return json5.loads(response.read().decode())
+                response_body = json5.loads(response.read().decode())
+            logger.info(
+                f"LLM responded in {time.monotonic() - start_time:.0f} seconds."
+            )
+            return response_body
         except urllib.error.HTTPError as error:
             message = f"HTTP {error.code}: {error.read().decode()}"
             if error.code not in RETRYABLE_HTTP_CODES:
