@@ -385,7 +385,10 @@ def _file_key(step_name, role):
 
 
 def _enumerate_step_files(config, config_dir):
-    """Enumerate step config files that exist in a config directory."""
+    """Return the step files named in ``config``, keyed by step name and role.
+
+    The files are not required to exist in ``config_dir``.
+    """
     files = {}
     for step in config.STEPS:
         step_name = step.NAME
@@ -421,7 +424,7 @@ def _resolve_reference(reference_dir):
 
 
 def _read_descriptor_path(config, config_dir):
-    """Get the path to the first descriptor file defined in the config."""
+    """Return the path of the first descriptor file in ``config``, or None."""
     for step in config.STEPS:
         file_name = getattr(step, "DESCRIPTOR_FILE", None)
         if file_name is not None:
@@ -662,7 +665,7 @@ def _substitutions_section(context, role):
             f"Substitutions reference is missing section(s): {', '.join(missing)}."
         )
     bullets = [bullet for name in section_names for bullet in sections[name]]
-    return "Nipoppy substitutions available):\n" + "\n".join(
+    return "Available Nipoppy substitutions:\n" + "\n".join(
         f"- {bullet}" for bullet in bullets
     )
 
@@ -677,7 +680,7 @@ def _build_curation_prompt(context, entry):
     else:
         preamble = (
             f"Produce the complete content of the {entry.role} for the "
-            f" '{context.pipeline_name}' pipeline, version "
+            f"'{context.pipeline_name}' pipeline, version "
             f"{context.pipeline_version}, step {entry.step_name}."
         )
         reference_path = context.reference_files[
@@ -689,11 +692,11 @@ def _build_curation_prompt(context, entry):
             "Here is the current content of the file whose content should be replaced:"
             f"\n{entry.path.read_text()}"
         ),
-        "\nPreserve top-level comments in this file. Add new comments as needed. ",
+        "Preserve top-level comments in this file. Add new comments as needed.",
         ROLE_GUIDANCE[entry.role],
         (
             "Here is the reference file from a previous version "
-            f"to follow:\n{reference_path.read_text()}."
+            f"to follow:\n{reference_path.read_text()}"
         ),
     ]
     sections_for_role = DIFF_SUMMARY_SECTIONS_BY_ROLE.get(entry.role)
@@ -723,7 +726,7 @@ def _build_curation_prompt(context, entry):
 
 
 def _validate_config_file(context):
-    """Check the curated config.json for structural issues."""
+    """Check the curated config.json and return a list of issues."""
     config_path = context.new_config_dir / CONFIG_FILENAME
     try:
         content = config_path.read_text()
@@ -1234,7 +1237,10 @@ def _build_parser():
         "--max-retries",
         type=_non_negative_int,
         default=DEFAULT_N_MAX_RETRIES,
-        help=f"Maximum number of retries when validation fails. Default: {DEFAULT_N_MAX_RETRIES}.",  # noqa: E501
+        help=(
+            "Maximum number of retries when validation fails. "
+            f"Default: {DEFAULT_N_MAX_RETRIES}."
+        ),
     )
     parser.add_argument(
         "--diff-file",
@@ -1250,7 +1256,7 @@ def _build_parser():
         type=Path,
         default=DEFAULT_SUBSTITUTIONS_REFERENCE,
         help=(
-            "Path to the Nipoppy substitutions reference JSON file."
+            "Path to the Nipoppy substitutions reference JSON file. "
             f"Default: {DEFAULT_SUBSTITUTIONS_REFERENCE}."
         ),
     )
@@ -1264,7 +1270,7 @@ def _build_parser():
 
 
 def main():
-    """Run the update pipeline for a config directory."""
+    """Curate pipeline config files as set by the command-line arguments."""
     parser = _build_parser()
     args = parser.parse_args()
     logging.basicConfig(level=args.log_level, stream=sys.stderr)
