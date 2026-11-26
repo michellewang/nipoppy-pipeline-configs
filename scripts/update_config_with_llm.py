@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -771,23 +772,38 @@ def _validate_output(context):
 
 
 def update_config_with_llm(
-    config_dir: str | Path,
+    template_dir: str | Path,
+    output_dir: str | Path,
     reference_version: str,
     diff_path: str | Path,
     max_retries: int = DEFAULT_N_MAX_RETRIES,
     substitutions_reference_path: str | Path | None = None,
 ):
-    """Update pipeline config files using an LLM."""
+    """Write curated pipeline config files to ``output_dir`` using an LLM.
+
+    The files in ``template_dir`` are copied to ``output_dir`` and curated there.
+    Raises FileExistsError if ``output_dir`` already exists.
+    """
     llm_config = _get_llm_config_from_env()
 
-    config_dir = Path(config_dir)
-    if not (config_dir / "config.json").is_file():
-        raise FileNotFoundError(f"config.json not found in {config_dir}.")
-    logger.info(f"Found config directory: {config_dir}")
+    template_dir = Path(template_dir)
+    output_dir = Path(output_dir)
+    if not (template_dir / CONFIG_FILENAME).is_file():
+        raise FileNotFoundError(f"{CONFIG_FILENAME} not found in {template_dir}.")
+    logger.info(f"Found template directory: {template_dir}")
     if diff_path is None or not Path(diff_path).is_file():
         raise FileNotFoundError(f"Diff file not found: {diff_path}.")
+    if output_dir.exists():
+        raise FileExistsError(f"Output directory already exists: {output_dir}.")
 
-    context = _build_context(config_dir, reference_version, diff_path)
+    shutil.copytree(template_dir, output_dir)
+    logger.info(f"Copied template files to output directory: {output_dir}")
+    try:
+        context = _build_context(output_dir, reference_version, diff_path)
+    except Exception:
+        # Nothing was curated yet, so remove the copy to allow a re-run.
+        shutil.rmtree(output_dir)
+        raise
     context.substitutions = _read_substitutions_reference(substitutions_reference_path)
     context.diff_summary = LazyDiffSummary(llm_config, context, max_retries)
     _curate_config_file(llm_config, context, max_retries)
@@ -795,7 +811,10 @@ def update_config_with_llm(
     _curate_config_files(llm_config, context, max_retries)
     issues = _validate_output(context)
     if issues:
-        raise RuntimeError(f"Config still has issues after curation: {issues}")
+        raise RuntimeError(
+            f"Config still has issues after curation: {issues}. "
+            f"The curated files were left in {output_dir}."
+        )
 
 
 def _build_parser():
@@ -808,9 +827,18 @@ def _build_parser():
         )
     )
     parser.add_argument(
-        "config_dir",
+        "template_dir",
         type=Path,
-        help="Path to the pipeline config directory to update.",
+        help="Directory with the template config files. It is not modified.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        required=True,
+        help=(
+            "Directory to write the curated config files to. It must not exist, and "
+            "the reference version is looked up next to it."
+        ),
     )
     parser.add_argument(
         "--reference-version",
@@ -862,7 +890,8 @@ def main():
     logging.basicConfig(level=args.log_level, stream=sys.stderr)
 
     update_config_with_llm(
-        config_dir=args.config_dir,
+        template_dir=args.template_dir,
+        output_dir=args.output_dir,
         reference_version=args.reference_version,
         max_retries=args.max_retries,
         diff_path=args.diff_file,
