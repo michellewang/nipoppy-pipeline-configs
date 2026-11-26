@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update a template pipeline config files using a provider-agnostic LLM."""
+"""Update pipeline config files using a provider-agnostic LLM."""
 
 import argparse
 import difflib
@@ -49,14 +49,14 @@ PYBIDS_IGNORE_FILE_KEY = "PYBIDS_IGNORE_FILE"
 # step files copied from the reference version instead of being curated by the LLM
 COPIED_STEP_FILE_KEYS = ("HPC_CONFIG_FILE", PYBIDS_IGNORE_FILE_KEY)
 
-# config fields that must be kept identical to the template
+# config fields that must be kept identical to the starting config
 IMMUTABLE_CONFIG_FIELDS = ("NAME", "VERSION", "PIPELINE_TYPE", "SCHEMA_VERSION")
 
-# leftover markers in template-generated content that indicate unfilled values
-INVOCATION_TEMPLATE_PATTERN = re.compile(
+# leftover markers in starting files that indicate unfilled values
+INVOCATION_PLACEHOLDER_PATTERN = re.compile(
     r"example_[a-zA-Z0-9_]+|/path/to/[a-zA-Z0-9_]+"
 )
-TRACKER_TEMPLATE_MARKER = "_example.txt"
+TRACKER_PLACEHOLDER_MARKER = "_example.txt"
 
 # keys of the structured diff summary produced by the LLM
 DIFF_SUMMARY_KEYS = ("cli", "output_files")
@@ -202,7 +202,7 @@ class Context:
     reference_version: str
     reference_config_dir: Path
     reference_files: dict[str, FileEntry]
-    template_config: dict
+    starting_config: dict
     diff: str | None
     diff_summary: LazyDiffSummary | None = None
     descriptor_diff: str | None = None
@@ -283,20 +283,22 @@ def _enumerate_step_files(config, config_dir):
     for step in config.STEPS:
         step_name = step.NAME
         for role in [*STEP_FILE_KEYS, PYBIDS_IGNORE_FILE_KEY]:
-            template = getattr(step, role, None)
-            if template is None:
+            file_name = getattr(step, role, None)
+            if file_name is None:
                 continue
-            file_path = Path(config_dir) / str(template)
+            file_path = Path(config_dir) / str(file_name)
             files[_file_key(step_name, role)] = FileEntry(
                 role=role, path=file_path, step_name=step_name
             )
     return files
 
 
-def _resolve_reference(config, config_dir, reference_version):
-    """Resolve the previous curated config directory."""
-    reference_dir = Path(config_dir).parent / f"{config.NAME}-{reference_version}"
+def _resolve_reference(reference_dir):
+    """Read the curated config of a previous version from ``reference_dir``.
 
+    Returns the directory path, the config and its step files.
+    """
+    reference_dir = Path(reference_dir)
     reference_config = _read_config(reference_dir)
     return (
         reference_dir,
@@ -343,14 +345,12 @@ def _read_substitutions_reference(path: str | Path | None = None):
     return json5.loads(Path(path).read_text())
 
 
-def _build_context(config_dir, reference_version, diff_path=None):
+def _build_context(config_dir, reference_dir, diff_path=None):
     """Build the prompt context from reference configs and pipeline metadata."""
     config_dir = Path(config_dir)
     config = _read_config(config_dir)
-    template_config = json5.loads((config_dir / CONFIG_FILENAME).read_text())
-    reference_dir, reference_config, reference_files = _resolve_reference(
-        config, config_dir, reference_version
-    )
+    starting_config = json5.loads((config_dir / CONFIG_FILENAME).read_text())
+    reference_dir, reference_config, reference_files = _resolve_reference(reference_dir)
     descriptor_diff = _descriptor_diff(
         reference_dir, reference_config, config_dir, config
     )
@@ -361,10 +361,10 @@ def _build_context(config_dir, reference_version, diff_path=None):
         new_config_dir=config_dir,
         new_variables=config.VARIABLES,
         new_files=_enumerate_step_files(config, config_dir),
-        reference_version=reference_version,
+        reference_version=reference_config.VERSION,
         reference_config_dir=reference_dir,
         reference_files=reference_files,
-        template_config=template_config,
+        starting_config=starting_config,
         diff=_read_diff_file(diff_path),
         descriptor_diff=descriptor_diff,
     )
@@ -443,11 +443,11 @@ def _validate_file(entry):
         json5.loads(content)
     except ValueError as exception:
         issues.append(f"File is not valid JSON: {entry.path} ({exception})")
-    if entry.role == "INVOCATION_FILE" and INVOCATION_TEMPLATE_PATTERN.search(content):
-        issues.append(
-            f"Invocation file contains unfilled template placeholders: {entry.path}"
-        )
-    if entry.role == "TRACKER_CONFIG_FILE" and TRACKER_TEMPLATE_MARKER in content:
+    if entry.role == "INVOCATION_FILE" and INVOCATION_PLACEHOLDER_PATTERN.search(
+        content
+    ):
+        issues.append(f"Invocation file contains unfilled placeholders: {entry.path}")
+    if entry.role == "TRACKER_CONFIG_FILE" and TRACKER_PLACEHOLDER_MARKER in content:
         issues.append(
             f"Tracker config file contains unfilled example placeholders: {entry.path}"
         )
@@ -572,7 +572,7 @@ def _validate_config_file(context):
     issues = [
         f"Config field '{field}' must remain unchanged."
         for field in IMMUTABLE_CONFIG_FIELDS
-        if data.get(field) != context.template_config.get(field)
+        if data.get(field) != context.starting_config.get(field)
     ]
     reference_data = json5.loads(
         (context.reference_config_dir / CONFIG_FILENAME).read_text()
@@ -584,7 +584,7 @@ def _validate_config_file(context):
 
 
 def _validate_steps(context, steps, reference_steps):
-    """Check the curated ``steps`` against ``reference_steps`` and the template.
+    """Check the curated ``steps`` against ``reference_steps`` and the starting config.
 
     Returns a list of issues.
     """
@@ -593,7 +593,7 @@ def _validate_steps(context, steps, reference_steps):
             f"Config field 'STEPS' is missing or has {len(steps)} elements, "
             f"but the reference config has {len(reference_steps)} elements."
         ]
-    template_steps = context.template_config.get("STEPS", [])
+    starting_steps = context.starting_config.get("STEPS", [])
     issues = []
     for i_step, (step, reference_step) in enumerate(zip(steps, reference_steps)):
         label = f"STEPS[{i_step}]"
@@ -604,9 +604,9 @@ def _validate_steps(context, steps, reference_steps):
             )
         issues.extend(_validate_step_descriptor(context, step, label))
         issues.extend(_validate_step_files(step, reference_step, label))
-        # Steps beyond the template only have the reference to compare with.
-        template_step = template_steps[i_step] if i_step < len(template_steps) else None
-        issues.extend(_validate_step_fields(step, reference_step, template_step, label))
+        # Steps beyond the starting config only have the reference to compare with.
+        starting_step = starting_steps[i_step] if i_step < len(starting_steps) else None
+        issues.extend(_validate_step_fields(step, reference_step, starting_step, label))
     return issues
 
 
@@ -658,21 +658,21 @@ def _validate_step_files(step, reference_step, label):
     return issues
 
 
-def _validate_step_fields(step, reference_step, template_step, label):
-    """Check the step's non-file fields against the reference and template steps.
+def _validate_step_fields(step, reference_step, starting_step, label):
+    """Check the step's non-file fields against the reference and starting steps.
 
     A field must have the reference value if the reference sets it, and otherwise
-    the template value. If ``template_step`` is None, only fields set in the
+    the starting value. If ``starting_step`` is None, only fields set in the
     reference are checked. Returns a list of issues.
     """
     checked_keys = {"NAME", "DESCRIPTOR_FILE", *STEP_FILE_KEYS}
-    all_keys = step.keys() | reference_step.keys() | (template_step or {}).keys()
+    all_keys = step.keys() | reference_step.keys() | (starting_step or {}).keys()
     issues = []
     for key in sorted(all_keys - checked_keys):
         if key in reference_step:
             expected_value = reference_step[key]
-        elif template_step is not None:
-            expected_value = template_step.get(key)
+        elif starting_step is not None:
+            expected_value = starting_step.get(key)
         else:
             continue
         if step.get(key) != expected_value:
@@ -772,34 +772,35 @@ def _validate_output(context):
 
 
 def update_config_with_llm(
-    template_dir: str | Path,
+    starting_dir: str | Path,
     output_dir: str | Path,
-    reference_version: str,
+    reference_dir: str | Path,
     diff_path: str | Path,
     max_retries: int = DEFAULT_N_MAX_RETRIES,
     substitutions_reference_path: str | Path | None = None,
 ):
     """Write curated pipeline config files to ``output_dir`` using an LLM.
 
-    The files in ``template_dir`` are copied to ``output_dir`` and curated there.
-    Raises FileExistsError if ``output_dir`` already exists.
+    The files in ``starting_dir`` are copied to ``output_dir`` and curated there,
+    using the curated config in ``reference_dir`` as an example. Raises
+    FileExistsError if ``output_dir`` already exists.
     """
     llm_config = _get_llm_config_from_env()
 
-    template_dir = Path(template_dir)
+    starting_dir = Path(starting_dir)
     output_dir = Path(output_dir)
-    if not (template_dir / CONFIG_FILENAME).is_file():
-        raise FileNotFoundError(f"{CONFIG_FILENAME} not found in {template_dir}.")
-    logger.info(f"Found template directory: {template_dir}")
+    if not (starting_dir / CONFIG_FILENAME).is_file():
+        raise FileNotFoundError(f"{CONFIG_FILENAME} not found in {starting_dir}.")
+    logger.info(f"Found starting directory: {starting_dir}")
     if diff_path is None or not Path(diff_path).is_file():
         raise FileNotFoundError(f"Diff file not found: {diff_path}.")
     if output_dir.exists():
         raise FileExistsError(f"Output directory already exists: {output_dir}.")
 
-    shutil.copytree(template_dir, output_dir)
-    logger.info(f"Copied template files to output directory: {output_dir}")
+    shutil.copytree(starting_dir, output_dir)
+    logger.info(f"Copied starting files to output directory: {output_dir}")
     try:
-        context = _build_context(output_dir, reference_version, diff_path)
+        context = _build_context(output_dir, reference_dir, diff_path)
     except Exception:
         # Nothing was curated yet, so remove the copy to allow a re-run.
         shutil.rmtree(output_dir)
@@ -821,29 +822,27 @@ def _build_parser():
     """Build the command-line argument parser."""
     parser = argparse.ArgumentParser(
         description=(
-            "Update template pipeline config files using an LLM. Configure the "
+            "Update starting pipeline config files using an LLM. Configure the "
             f"provider via the {ENV_LLM_API_KEY}, {ENV_LLM_MODEL}, "
             f"and {ENV_LLM_BASE_URL} environment variables."
         )
     )
     parser.add_argument(
-        "template_dir",
+        "starting_dir",
         type=Path,
-        help="Directory with the template config files. It is not modified.",
+        help="Directory with the starting config files. It is not modified.",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         required=True,
-        help=(
-            "Directory to write the curated config files to. It must not exist, and "
-            "the reference version is looked up next to it."
-        ),
+        help="Directory to write the curated config files to. It must not exist.",
     )
     parser.add_argument(
-        "--reference-version",
+        "--reference-dir",
+        type=Path,
         required=True,
-        help="Version of the previous curated config directory to use as a reference.",
+        help="Directory with the curated config files of a previous version.",
     )
     parser.add_argument(
         "--pr-description-out",
@@ -890,9 +889,9 @@ def main():
     logging.basicConfig(level=args.log_level, stream=sys.stderr)
 
     update_config_with_llm(
-        template_dir=args.template_dir,
+        starting_dir=args.starting_dir,
         output_dir=args.output_dir,
-        reference_version=args.reference_version,
+        reference_dir=args.reference_dir,
         max_retries=args.max_retries,
         diff_path=args.diff_file,
         substitutions_reference_path=args.substitutions_reference,
