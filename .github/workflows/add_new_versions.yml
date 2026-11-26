@@ -11,6 +11,7 @@ concurrency:
 
 env:
   DESCRIPTOR_FILENAME: descriptor.json
+  PIPELINE_INFO_FILENAME: .pipeline_info.yml
   # versions with an open pull request from this branch prefix are skipped
   PR_BRANCH_PREFIX: bot/draft-
 
@@ -31,7 +32,7 @@ jobs:
       - name: Detect new pipeline versions
         id: detect
         run: |
-          python scripts/detect_new_versions.py .pipeline_info.yml ${GITHUB_OUTPUT} \
+          python scripts/detect_new_versions.py ${{ env.PIPELINE_INFO_FILENAME }} ${GITHUB_OUTPUT} \
             --pr-branch-prefix ${{ env.PR_BRANCH_PREFIX }}
 
   generate-config-files:
@@ -88,7 +89,7 @@ jobs:
         run: |
           pip install nipoppy@git+https://github.com/michellewang/nipoppy.git@bosh_cli_only
           pip install boutiques@git+https://github.com/childmindresearch/boutiques_next.git
-          pip install json5
+          pip install json5 pyyaml
       - name: Generate starting config files
         run: |
           nipoppy pipeline create \
@@ -123,6 +124,13 @@ jobs:
       - name: Add PR description to job summary
         if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
         run: cat ${{ env.PR_DESCRIPTION_FILENAME }} >> $GITHUB_STEP_SUMMARY
+      - name: Record the new version in the pipeline info file
+        if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
+        run: |
+          python ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/scripts/update_pipeline_info.py \
+            ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/${{ env.PIPELINE_INFO_FILENAME }} \
+            --name ${{ matrix.name }} \
+            --version ${{ matrix.version }}
       - name: Open PR
         if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
         uses: peter-evans/create-pull-request@v8
