@@ -393,9 +393,14 @@ def _read_descriptor_path(config, config_dir):
 
 
 def _descriptor_diff(reference_dir, reference_config, config_dir, config):
-    """Build a unified diff of the pipeline descriptors between versions."""
+    """Build a unified diff of the pipeline descriptors between versions.
+
+    Returns None if either config has no descriptor file.
+    """
     reference_path = _read_descriptor_path(reference_config, reference_dir)
     new_path = _read_descriptor_path(config, config_dir)
+    if reference_path is None or new_path is None:
+        return None
     return "\n".join(
         difflib.unified_diff(
             reference_path.read_text().splitlines(),
@@ -804,16 +809,17 @@ def _validate_step_fields(step, reference_step, starting_step, label):
 
 
 def _copy_reference_file(context, entry):
-    """Copy a file from the reference version, returning True if copied."""
-    reference_entry = context.reference_files.get(
-        _file_key(entry.step_name, entry.role)
-    )
+    """Copy the reference version of ``entry`` to ``entry.path``."""
+    reference_entry = context.reference_files[_file_key(entry.step_name, entry.role)]
     entry.path.parent.mkdir(parents=True, exist_ok=True)
     entry.path.write_text(reference_entry.path.read_text())
 
 
 def _curate_file(llm_config, path, build_prompt, validate, max_retries):
-    """Curate a single file using the LLM, retrying on validation failures."""
+    """Curate a single file using the LLM, retrying on validation failures.
+
+    Returns True if the file passed validation.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     user_prompt = build_prompt()
     for attempt in range(max_retries + 1):
@@ -822,7 +828,7 @@ def _curate_file(llm_config, path, build_prompt, validate, max_retries):
         issues = validate()
         if not issues:
             logger.info(f"Successfully curated file: {path}")
-            return
+            return True
         logger.warning(f"Curated file has issues ({issues}): {path}")
         if attempt < max_retries:
             feedback = "\n".join(f"- {issue}" for issue in issues)
@@ -832,13 +838,17 @@ def _curate_file(llm_config, path, build_prompt, validate, max_retries):
                 "provide the full corrected content:\n" + feedback
             )
     logger.error(f"Failed to curate file after {max_retries + 1} attempts: {path}")
+    return False
 
 
 def _curate_config_file(llm_config, context, max_retries):
-    """Curate the pipeline config.json using the LLM, retrying on failure."""
+    """Curate the pipeline config.json using the LLM, retrying on failure.
+
+    Raises RuntimeError if the config is still invalid after all retries.
+    """
     config_path = context.new_config_dir / CONFIG_FILENAME
     logger.info(f"Curating config file: {config_path}")
-    _curate_file(
+    curated = _curate_file(
         llm_config,
         config_path,
         lambda: _build_curation_prompt(
@@ -848,15 +858,16 @@ def _curate_config_file(llm_config, context, max_retries):
         lambda: _validate_config_file(context),
         max_retries,
     )
+    if not curated:
+        # the step files are matched to the reference using this config
+        raise RuntimeError(
+            f"Failed to curate {config_path}, so the step files were not curated."
+        )
 
 
 def _refresh_context_from_config(context):
-    """Refresh context metadata from the curated config.json5."""
-    try:
-        config = _read_config(context.new_config_dir)
-    except Exception as error:
-        logger.error(f"Curated config.json is invalid ({error}).")
-        return
+    """Refresh context metadata from the curated config.json."""
+    config = _read_config(context.new_config_dir)
     context.new_variables = config.VARIABLES
     context.new_files = _enumerate_step_files(config, context.new_config_dir)
 
@@ -864,8 +875,10 @@ def _refresh_context_from_config(context):
 def _curate_config_files(llm_config, context, max_retries):
     """Curate the step config files using the LLM, retrying on validation failures."""
     for entry in context.new_files.values():
-        if entry.role in COPIED_STEP_FILE_KEYS:
+        # if a file is missing from the starting config, copy the reference version
+        if entry.role in COPIED_STEP_FILE_KEYS or not entry.path.exists():
             _copy_reference_file(context, entry)
+        if entry.role in COPIED_STEP_FILE_KEYS:
             continue
         logger.info(
             f"Curating {entry.role} file for step {entry.step_name}: {entry.path}"
@@ -877,6 +890,15 @@ def _curate_config_files(llm_config, context, max_retries):
             lambda: _validate_file(entry),
             max_retries,
         )
+
+
+def _remove_unused_files(starting_files, files):
+    """Delete the paths of ``starting_files`` that are not used in ``files``."""
+    used_paths = {entry.path for entry in files.values()}
+    for entry in starting_files.values():
+        if entry.path not in used_paths and entry.path.exists():
+            entry.path.unlink()
+            logger.info(f"Removed file not used by the curated config: {entry.path}")
 
 
 def _validate_output(context):
@@ -929,7 +951,9 @@ def update_config_with_llm(
     context.substitutions = _read_substitutions_reference(substitutions_reference_path)
     context.diff_summary = LazyDiffSummary(llm_config, context, max_retries)
     _curate_config_file(llm_config, context, max_retries)
+    starting_files = context.new_files
     _refresh_context_from_config(context)
+    _remove_unused_files(starting_files, context.new_files)
     _curate_config_files(llm_config, context, max_retries)
     issues = _validate_output(context)
     if issues:
