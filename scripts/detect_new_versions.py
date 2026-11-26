@@ -4,6 +4,7 @@
 import argparse
 import json
 import subprocess
+import sys
 from enum import Enum
 from pathlib import Path
 
@@ -64,6 +65,17 @@ def _fetch_versions(repo, version_source):
     )
 
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def _has_open_pull_request(branch):
+    """Return True if an open pull request from ``branch`` exists."""
+    result = subprocess.run(
+        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return len(json.loads(result.stdout)) > 0
 
 
 def _parse_version(raw_version):
@@ -142,8 +154,12 @@ def _get_matrix_entries(pipeline):
         yield matrix_entry
 
 
-def detect_new_versions(config_path, output_path):
-    """Detect new versions of pipelines and write a job matrix file."""
+def detect_new_versions(config_path, output_path, pr_branch_prefix=None):
+    """Detect new versions of pipelines and write a job matrix file.
+
+    If ``pr_branch_prefix`` is given, versions that already have an open pull
+    request from the branch ``<pr_branch_prefix><name>-<version>`` are left out.
+    """
     config = yaml.safe_load(config_path.read_text())
     try:
         pipelines = config[PIPELINES_KEY]
@@ -156,6 +172,20 @@ def detect_new_versions(config_path, output_path):
     for pipeline in pipelines:
         _validate_pipeline_info(pipeline)
         matrix_entries.extend(_get_matrix_entries(pipeline))
+
+    if pr_branch_prefix is not None:
+        new_entries = []
+        for entry in matrix_entries:
+            branch = f"{pr_branch_prefix}{entry[NAME_KEY]}-{entry[VERSION_KEY]}"
+            if _has_open_pull_request(branch):
+                print(
+                    f"Skipping {entry[NAME_KEY]} {entry[VERSION_KEY]}: "
+                    f"an open pull request from {branch} already exists.",
+                    file=sys.stderr,
+                )
+            else:
+                new_entries.append(entry)
+        matrix_entries = new_entries
 
     _write_matrix_output(matrix_entries, output_path)
 
@@ -175,6 +205,13 @@ def _build_parser():
         type=Path,
         help="Path to the output file where the job matrix will be written.",
     )
+    parser.add_argument(
+        "--pr-branch-prefix",
+        help=(
+            "Prefix of the branches that pull requests for new versions are opened "
+            "from. Versions with an open pull request are left out."
+        ),
+    )
     return parser
 
 
@@ -182,7 +219,7 @@ def main():
     """Run the update detection for all configured pipelines."""
     parser = _build_parser()
     args = parser.parse_args()
-    detect_new_versions(args.config_path, args.output_path)
+    detect_new_versions(args.config_path, args.output_path, args.pr_branch_prefix)
 
 
 if __name__ == "__main__":

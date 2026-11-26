@@ -11,6 +11,8 @@ concurrency:
 
 env:
   DESCRIPTOR_FILENAME: descriptor.json
+  # versions with an open pull request from this branch prefix are skipped
+  PR_BRANCH_PREFIX: bot/draft-
 
 jobs:
   detect-new-versions:
@@ -28,7 +30,9 @@ jobs:
         run: pip install pyyaml packaging
       - name: Detect new pipeline versions
         id: detect
-        run: python scripts/detect_new_versions.py .pipeline_info.yml ${GITHUB_OUTPUT}
+        run: |
+          python scripts/detect_new_versions.py .pipeline_info.yml ${GITHUB_OUTPUT} \
+            --pr-branch-prefix ${{ env.PR_BRANCH_PREFIX }}
 
   generate-config-files:
     needs: detect-new-versions
@@ -125,7 +129,7 @@ jobs:
         with:
           path: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}
           token: ${{ secrets.PR_PAT }}
-          branch: bot/draft-${{ matrix.name }}-${{ matrix.version }}
+          branch: ${{ env.PR_BRANCH_PREFIX }}${{ matrix.name }}-${{ matrix.version }}
           title: Add ${{ matrix.name }} ${{ matrix.version }}
           commit-message: Add ${{ matrix.name }} ${{ matrix.version }} config files
           body-path: ${{ env.PR_DESCRIPTION_FILENAME }}
