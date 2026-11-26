@@ -988,6 +988,14 @@ def update_config_with_llm(
         )
 
 
+def _non_negative_int(value):
+    """Parse ``value`` as an integer that is 0 or more, for argparse."""
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, got {number}")
+    return number
+
+
 def _build_parser():
     """Build the command-line argument parser."""
     parser = argparse.ArgumentParser(
@@ -1021,7 +1029,7 @@ def _build_parser():
     )
     parser.add_argument(
         "--max-retries",
-        type=int,
+        type=_non_negative_int,
         default=DEFAULT_N_MAX_RETRIES,
         help=f"Maximum number of retries when validation fails. Default: {DEFAULT_N_MAX_RETRIES}.",  # noqa: E501
     )
