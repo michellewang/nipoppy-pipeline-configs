@@ -13,8 +13,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import json5
 from nipoppy.config.pipeline import BasePipelineConfig
@@ -193,15 +195,17 @@ RUN_STATS = RunStats()
 class LazyDiffSummary:
     """A diff summary whose sections are computed on first access."""
 
-    def __init__(self, llm_config, context, max_retries):
+    def __init__(
+        self, llm_config: LLMConfig, context: "Context", max_retries: int
+    ) -> None:
         self.llm_config = llm_config
         self.context = context
         self.max_retries = max_retries
-        self._cli = None
-        self._output_files = None
+        self._cli: str | None = None
+        self._output_files: str | None = None
 
     @property
-    def cli(self):
+    def cli(self) -> str:
         """Summarize CLI changes, computing and caching on first access."""
         if self._cli is None:
             if self.context.descriptor_diff:
@@ -216,7 +220,7 @@ class LazyDiffSummary:
         return self._cli
 
     @property
-    def output_files(self):
+    def output_files(self) -> str:
         """Summarize output file changes, computing and caching on first access."""
         if self._output_files is None:
             if self.context.diff is None:
@@ -232,7 +236,7 @@ class LazyDiffSummary:
             )
         return self._output_files
 
-    def computed_sections(self):
+    def computed_sections(self) -> dict[str, str | None]:
         """Return the sections computed so far, as a dict with None if not computed."""
         return {"cli": self._cli, "output_files": self._output_files}
 
@@ -260,11 +264,11 @@ class Context:
     file_outcomes: list[FileOutcome] = field(default_factory=list)
 
 
-def _get_llm_config_from_env():
+def _get_llm_config_from_env() -> LLMConfig:
     """Get the LLM configuration from environment variables."""
-    api_key = os.getenv(ENV_LLM_API_KEY)
-    model = os.getenv(ENV_LLM_MODEL)
-    base_url = os.getenv(ENV_LLM_BASE_URL)
+    api_key = os.getenv(ENV_LLM_API_KEY, "")
+    model = os.getenv(ENV_LLM_MODEL, "")
+    base_url = os.getenv(ENV_LLM_BASE_URL, "")
     missing = [
         env_var
         for env_var, value in [
@@ -281,7 +285,9 @@ def _get_llm_config_from_env():
     return LLMConfig(api_key=api_key, model=model, base_url=base_url)
 
 
-def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
+def _call_llm(
+    llm_config: LLMConfig, system_prompt: str, user_prompt: str, temperature: float = 0
+) -> str:
     """Call an OpenAI-compatible chat completions API and return the text.
 
     Returns an empty string if the response has no content.
@@ -319,24 +325,28 @@ def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
     return content
 
 
-def _retry_delay(attempt, error):
+def _retry_delay(attempt: int, error: urllib.error.URLError | TimeoutError) -> int:
     """Return the seconds to wait before retrying after a failed ``attempt``.
 
     Uses the Retry-After header of ``error`` if it has one in seconds.
     """
-    retry_after = getattr(error, "headers", None) and error.headers.get("Retry-After")
+    retry_after = None
+    if isinstance(error, urllib.error.HTTPError):
+        retry_after = error.headers.get("Retry-After")
     if retry_after and retry_after.isdigit():
         return int(retry_after)
     return LLM_RETRY_DELAY_SECONDS * 2**attempt
 
 
-def _send_request(request):
+def _send_request(request: urllib.request.Request) -> Any:
     """Send ``request`` and return the parsed JSON response.
 
     Rate limits, server errors, timeouts and connection errors are retried up to
     LLM_MAX_REQUEST_ATTEMPTS times in total. Raises RuntimeError if all attempts
     fail or the error cannot be retried.
     """
+    last_error: urllib.error.URLError | TimeoutError
+    message: str
     for attempt in range(LLM_MAX_REQUEST_ATTEMPTS):
         start_time = time.monotonic()
         try:
@@ -371,7 +381,7 @@ def _send_request(request):
     ) from last_error
 
 
-def _read_config_data(config_dir):
+def _read_config_data(config_dir: str | Path) -> dict[str, Any]:
     """Read the pipeline config.json in ``config_dir`` as a dict."""
     config_path = Path(config_dir) / CONFIG_FILENAME
     if not config_path.is_file():
@@ -379,23 +389,25 @@ def _read_config_data(config_dir):
     return json5.loads(config_path.read_text())
 
 
-def _parse_config(data):
+def _parse_config(data: dict[str, Any]) -> BasePipelineConfig:
     """Validate config ``data`` with the Nipoppy model for its pipeline type."""
     config = BasePipelineConfig(**data)
     return PIPELINE_TYPE_TO_CLASS[config.PIPELINE_TYPE](**data)
 
 
-def _read_config(config_dir):
+def _read_config(config_dir: str | Path) -> BasePipelineConfig:
     """Read and validate the pipeline config.json in ``config_dir``."""
     return _parse_config(_read_config_data(config_dir))
 
 
-def _file_key(step_name, role):
+def _file_key(step_name: str, role: str) -> str:
     """Build a unique key for a step config file."""
     return f"{step_name}:{role}"
 
 
-def _enumerate_step_files(config, config_dir):
+def _enumerate_step_files(
+    config: BasePipelineConfig, config_dir: str | Path
+) -> dict[str, FileEntry]:
     """Return the step files named in ``config``, keyed by step name and role.
 
     The files are not required to exist in ``config_dir``.
@@ -420,7 +432,9 @@ def _enumerate_step_files(config, config_dir):
     return files
 
 
-def _read_descriptor_path(config, config_dir):
+def _read_descriptor_path(
+    config: BasePipelineConfig, config_dir: str | Path
+) -> Path | None:
     """Return the path of the first descriptor file in ``config``, or None."""
     for step in config.STEPS:
         file_name = getattr(step, "DESCRIPTOR_FILE", None)
@@ -429,14 +443,19 @@ def _read_descriptor_path(config, config_dir):
     return None
 
 
-def _normalized_json_lines(path):
+def _normalized_json_lines(path: Path) -> list[str]:
     """Return the JSON in ``path`` with sorted keys and fixed indentation, as lines."""
     return json.dumps(
         json5.loads(path.read_text()), indent=2, sort_keys=True
     ).splitlines()
 
 
-def _descriptor_diff(reference_dir, reference_config, config_dir, config):
+def _descriptor_diff(
+    reference_dir: Path,
+    reference_config: BasePipelineConfig,
+    config_dir: Path,
+    config: BasePipelineConfig,
+) -> str | None:
     """Build a unified diff of the pipeline descriptors between versions.
 
     Returns None if either config has no descriptor file.
@@ -456,21 +475,25 @@ def _descriptor_diff(reference_dir, reference_config, config_dir, config):
     )
 
 
-def _read_diff_file(diff_path: str | Path | None):
+def _read_diff_file(diff_path: str | Path | None) -> str | None:
     """Read the diff text from a file, if provided."""
     if diff_path is None:
         return None
     return Path(diff_path).read_text()
 
 
-def _read_substitutions_reference(path: str | Path | None = None):
+def _read_substitutions_reference(path: str | Path | None = None) -> dict[str, Any]:
     """Read the substitutions reference JSON file."""
     if path is None:
         path = DEFAULT_SUBSTITUTIONS_REFERENCE
     return json5.loads(Path(path).read_text())
 
 
-def _build_context(config_dir, reference_dir, diff_path=None):
+def _build_context(
+    config_dir: str | Path,
+    reference_dir: str | Path,
+    diff_path: str | Path | None = None,
+) -> Context:
     """Build the prompt context from reference configs and pipeline metadata."""
     config_dir = Path(config_dir)
     reference_dir = Path(reference_dir)
@@ -498,7 +521,7 @@ def _build_context(config_dir, reference_dir, diff_path=None):
     )
 
 
-def _build_cli_summary_prompt(context):
+def _build_cli_summary_prompt(context: Context) -> str:
     """Build the LLM prompt to summarize CLI changes from the descriptor diff."""
     return (
         f"Here is the diff between the reference version {context.reference_version} "
@@ -511,7 +534,7 @@ def _build_cli_summary_prompt(context):
     )
 
 
-def _build_output_files_summary_prompt(context):
+def _build_output_files_summary_prompt(context: Context) -> str:
     """Build the LLM prompt to summarize output changes from the source diff."""
     return (
         f"Here is the diff between the reference version {context.reference_version} "
@@ -526,7 +549,7 @@ def _build_output_files_summary_prompt(context):
     )
 
 
-def _parse_summary_section(response_text, key):
+def _parse_summary_section(response_text: str, key: str) -> str | list[str]:
     """Parse an LLM response, returning the section string or a list of issues."""
     try:
         data = json5.loads(response_text)
@@ -541,7 +564,9 @@ def _parse_summary_section(response_text, key):
     return data[key]
 
 
-def _build_retry_prompt(user_prompt, response_text, issues):
+def _build_retry_prompt(
+    user_prompt: str, response_text: str, issues: Sequence[str]
+) -> str:
     """Add the previous ``response_text`` and its ``issues`` to ``user_prompt``."""
     feedback = "\n".join(f"- {issue}" for issue in issues)
     return (
@@ -553,23 +578,24 @@ def _build_retry_prompt(user_prompt, response_text, issues):
     )
 
 
-def _summarize_section(llm_config, user_prompt, key, max_retries):
+def _summarize_section(
+    llm_config: LLMConfig, user_prompt: str, key: str, max_retries: int
+) -> str:
     """Summarize one aspect of the diff using the LLM, retrying on failure."""
     retry_prompt = user_prompt
-    for attempt in range(max_retries + 1):
+    for _ in range(max_retries + 1):
         response_text = _call_llm(llm_config, SYSTEM_PROMPT, retry_prompt)
         summary_section = _parse_summary_section(response_text, key)
         if isinstance(summary_section, str):
             return summary_section
         logger.warning(f"{key} summary has issues ({summary_section})")
-        if attempt == max_retries:
-            raise RuntimeError(
-                f"Failed to summarize the {key} diff after {max_retries + 1} attempts."
-            )
         retry_prompt = _build_retry_prompt(user_prompt, response_text, summary_section)
+    raise RuntimeError(
+        f"Failed to summarize the {key} diff after {max_retries + 1} attempts."
+    )
 
 
-def _validate_file(entry):
+def _validate_file(entry: FileEntry) -> list[str]:
     """Check a single curated file and return a list of issues.
 
     Invocation files are checked against the step's descriptor, and tracker config
@@ -597,7 +623,7 @@ def _validate_file(entry):
     return issues
 
 
-def _check_invocation(invocation, entry):
+def _check_invocation(invocation: dict[str, Any], entry: FileEntry) -> list[str]:
     """Check ``invocation`` against the descriptor of ``entry`` with Boutiques.
 
     Returns a list of issues.
@@ -620,7 +646,9 @@ def _check_invocation(invocation, entry):
     return [f"Invocation file {entry.path} is invalid:\n{output.strip()}"]
 
 
-def _check_tracker_config(tracker_config, entry):
+def _check_tracker_config(
+    tracker_config: dict[str, Any], entry: FileEntry
+) -> list[str]:
     """Check ``tracker_config`` against the Nipoppy tracker schema.
 
     Returns a list of issues.
@@ -633,7 +661,9 @@ def _check_tracker_config(tracker_config, entry):
     return []
 
 
-def _format_diff_summary(summary, sections=None):
+def _format_diff_summary(
+    summary: LazyDiffSummary, sections: Sequence[str] | None = None
+) -> str | None:
     """Format selected sections of a diff summary for a prompt."""
     if sections is None:
         sections = DIFF_SUMMARY_KEYS
@@ -654,7 +684,7 @@ def _format_diff_summary(summary, sections=None):
     return "\n".join(parts)
 
 
-def _substitutions_section(context, role):
+def _substitutions_section(context: Context, role: str) -> str | None:
     """Format the substitutions relevant to a file role for a prompt."""
     if context.substitutions is None:
         return None
@@ -677,7 +707,7 @@ def _substitutions_section(context, role):
     )
 
 
-def _build_curation_prompt(context, entry):
+def _build_curation_prompt(context: Context, entry: FileEntry) -> str:
     """Build the LLM prompt to curate a single config file."""
     if entry.role == "CONFIG_FILE":
         preamble = (
@@ -733,7 +763,7 @@ def _build_curation_prompt(context, entry):
     return "\n\n".join(sections)
 
 
-def _validate_config_file(context):
+def _validate_config_file(context: Context) -> list[str]:
     """Check the curated config.json and return a list of issues."""
     config_path = context.new_config_dir / CONFIG_FILENAME
     try:
@@ -763,7 +793,9 @@ def _validate_config_file(context):
     return issues
 
 
-def _validate_steps(context, steps, reference_steps):
+def _validate_steps(
+    context: Context, steps: list[dict[str, Any]], reference_steps: list[dict[str, Any]]
+) -> list[str]:
     """Check the curated ``steps`` against ``reference_steps`` and the starting config.
 
     Returns a list of issues.
@@ -790,13 +822,15 @@ def _validate_steps(context, steps, reference_steps):
     return issues
 
 
-def _is_descriptor(path):
+def _is_descriptor(path: Path) -> bool:
     """Return True if ``path`` is a valid Boutiques descriptor."""
     process = subprocess.run(["bosh", "validate", str(path)], capture_output=True)
     return process.returncode == 0
 
 
-def _validate_step_descriptor(context, step, label):
+def _validate_step_descriptor(
+    context: Context, step: dict[str, Any], label: str
+) -> list[str]:
     """Check that the step's DESCRIPTOR_FILE names a valid descriptor file.
 
     The file must be in the new config directory. Returns a list of issues.
@@ -823,7 +857,9 @@ def _validate_step_descriptor(context, step, label):
     ]
 
 
-def _validate_step_files(step, reference_step, label):
+def _validate_step_files(
+    step: dict[str, Any], reference_step: dict[str, Any], label: str
+) -> list[str]:
     """Check the step's curated file names against ``reference_step``.
 
     Each file must be set if and only if the reference sets it, be a file name
@@ -840,7 +876,7 @@ def _validate_step_files(step, reference_step, label):
                 f"{label}.{key} must be {expected} like in the reference config."
             )
             continue
-        if file_name is None:
+        if file_name is None or reference_file_name is None:
             continue
         if Path(file_name).name != file_name:
             issues.append(
@@ -862,7 +898,12 @@ def _validate_step_files(step, reference_step, label):
     return issues
 
 
-def _validate_step_fields(step, reference_step, starting_step, label):
+def _validate_step_fields(
+    step: dict[str, Any],
+    reference_step: dict[str, Any],
+    starting_step: dict[str, Any] | None,
+    label: str,
+) -> list[str]:
     """Check the step's non-file fields against the reference and starting steps.
 
     A field must have the reference value if the reference sets it, and otherwise
@@ -886,14 +927,20 @@ def _validate_step_fields(step, reference_step, starting_step, label):
     return issues
 
 
-def _copy_reference_file(context, entry):
+def _copy_reference_file(context: Context, entry: FileEntry) -> None:
     """Copy the reference version of ``entry`` to ``entry.path``."""
     reference_entry = context.reference_files[_file_key(entry.step_name, entry.role)]
     entry.path.parent.mkdir(parents=True, exist_ok=True)
     entry.path.write_text(reference_entry.path.read_text())
 
 
-def _curate_file(llm_config, path, build_prompt, validate, max_retries):
+def _curate_file(
+    llm_config: LLMConfig,
+    path: Path,
+    build_prompt: Callable[[], str],
+    validate: Callable[[], list[str]],
+    max_retries: int,
+) -> tuple[bool, int]:
     """Curate a single file using the LLM, retrying on validation failures.
 
     Returns whether the file passed validation and the number of LLM attempts.
@@ -914,7 +961,9 @@ def _curate_file(llm_config, path, build_prompt, validate, max_retries):
     return False, max_retries + 1
 
 
-def _curate_config_file(llm_config, context, max_retries):
+def _curate_config_file(
+    llm_config: LLMConfig, context: Context, max_retries: int
+) -> None:
     """Curate the pipeline config.json using the LLM, retrying on failure.
 
     Raises RuntimeError if the config is still invalid after all retries.
@@ -949,14 +998,16 @@ def _curate_config_file(llm_config, context, max_retries):
         )
 
 
-def _refresh_context_from_config(context):
+def _refresh_context_from_config(context: Context) -> None:
     """Refresh context metadata from the curated config.json."""
     config = _read_config(context.new_config_dir)
     context.new_variables = config.VARIABLES
     context.new_files = _enumerate_step_files(config, context.new_config_dir)
 
 
-def _curate_config_files(llm_config, context, max_retries):
+def _curate_config_files(
+    llm_config: LLMConfig, context: Context, max_retries: int
+) -> None:
     """Curate the step config files using the LLM, retrying on validation failures."""
     for entry in context.new_files.values():
         outcome = FileOutcome(
@@ -989,7 +1040,9 @@ def _curate_config_files(llm_config, context, max_retries):
         )
 
 
-def _remove_unused_files(starting_files, files):
+def _remove_unused_files(
+    starting_files: dict[str, FileEntry], files: dict[str, FileEntry]
+) -> list[FileEntry]:
     """Delete the paths of ``starting_files`` that are not used in ``files``.
 
     Returns the entries of the deleted files.
@@ -1004,7 +1057,7 @@ def _remove_unused_files(starting_files, files):
     return removed
 
 
-def _validate_output(context):
+def _validate_output(context: Context) -> list[str]:
     """Validate the curated config directory and return a list of issues."""
     issues = []
     try:
@@ -1017,29 +1070,29 @@ def _validate_output(context):
     return issues
 
 
-def _format_duration(seconds):
+def _format_duration(seconds: float) -> str:
     """Format ``seconds`` as minutes and seconds, e.g. "3 min 05 s"."""
     minutes, seconds = divmod(round(seconds), 60)
     return f"{minutes} min {seconds:02d} s"
 
 
-def _file_diff(outcome, context):
-    """Return the unified diff from the reference version of a file to the new one.
+def _file_diff(path: Path, reference_path: Path, context: Context) -> str:
+    """Return the unified diff from ``reference_path`` to ``path``.
 
     Returns an empty string if the contents are the same.
     """
     return "\n".join(
         difflib.unified_diff(
-            outcome.reference_path.read_text().splitlines(),
-            outcome.path.read_text().splitlines(),
-            fromfile=f"{context.reference_version}/{outcome.reference_path.name}",
-            tofile=f"{context.pipeline_version}/{outcome.path.name}",
+            reference_path.read_text().splitlines(),
+            path.read_text().splitlines(),
+            fromfile=f"{context.reference_version}/{reference_path.name}",
+            tofile=f"{context.pipeline_version}/{path.name}",
             lineterm="",
         )
     )
 
 
-def _format_diff_block(name, diff, max_chars):
+def _format_diff_block(name: str, diff: str, max_chars: int) -> str:
     """Format ``diff`` as a collapsible Markdown block.
 
     Diffs longer than ``max_chars`` characters are cut off.
@@ -1049,7 +1102,7 @@ def _format_diff_block(name, diff, max_chars):
     return f"<details><summary>{name}</summary>\n\n```diff\n{diff}\n```\n</details>"
 
 
-def _build_pr_description(context, issues):
+def _build_pr_description(context: Context, issues: Sequence[str]) -> str:
     """Build a Markdown PR description of the run.
 
     ``issues`` are the problems left in the curated config. The description stays
@@ -1112,9 +1165,10 @@ def _build_pr_description(context, issues):
 
     diffs = []
     for outcome in context.file_outcomes:
-        if outcome.action == "removed" or not outcome.path.exists():
+        # removed files have no reference path
+        if outcome.reference_path is None or not outcome.path.exists():
             continue
-        diff = _file_diff(outcome, context)
+        diff = _file_diff(outcome.path, outcome.reference_path, context)
         if diff:
             diffs.append((outcome.path.name, diff))
     if diffs:
@@ -1137,7 +1191,7 @@ def update_config_with_llm(
     max_retries: int = DEFAULT_N_MAX_RETRIES,
     substitutions_reference_path: str | Path | None = None,
     pr_description_path: str | Path | None = None,
-):
+) -> None:
     """Write curated pipeline config files to ``output_dir`` using an LLM.
 
     The files in ``starting_dir`` are copied to ``output_dir`` and curated there,
@@ -1202,7 +1256,7 @@ def update_config_with_llm(
         )
 
 
-def _non_negative_int(value):
+def _non_negative_int(value: str) -> int:
     """Parse ``value`` as an integer that is 0 or more, for argparse."""
     number = int(value)
     if number < 0:
@@ -1210,7 +1264,7 @@ def _non_negative_int(value):
     return number
 
 
-def _build_parser():
+def _build_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser."""
     parser = argparse.ArgumentParser(
         description=(
@@ -1277,7 +1331,7 @@ def _build_parser():
     return parser
 
 
-def main():
+def main() -> None:
     """Curate pipeline config files as set by the command-line arguments."""
     parser = _build_parser()
     args = parser.parse_args()
