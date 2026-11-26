@@ -239,7 +239,10 @@ def _get_llm_config_from_env():
 
 
 def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
-    """Call an OpenAI-compatible chat completions API and return the text."""
+    """Call an OpenAI-compatible chat completions API and return the text.
+
+    Returns an empty string if the response has no content.
+    """
     logger.debug(f"[_call_llm] {user_prompt=!r}")
     url = f"{llm_config.base_url}/chat/completions"
     headers = {
@@ -258,9 +261,18 @@ def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     response_body = _send_request(request)
     try:
-        return response_body["choices"][0]["message"]["content"]
-    except (KeyError, IndexError) as error:
+        choice = response_body["choices"][0]
+        content = choice["message"].get("content")
+    except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise RuntimeError(f"Unexpected LLM response: {response_body}") from error
+    if not content:
+        # returned as text so the caller's validation fails and asks again
+        logger.warning(
+            "LLM returned an empty response "
+            f"(finish reason: {choice.get('finish_reason')})."
+        )
+        return ""
+    return content
 
 
 def _retry_delay(attempt, error):
