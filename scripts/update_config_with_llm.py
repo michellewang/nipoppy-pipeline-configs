@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -29,6 +30,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SUBSTITUTIONS_REFERENCE = REPO_ROOT / "data" / "substitutions_reference.json"
 DEFAULT_N_MAX_RETRIES = 3
 DEFAULT_LOG_LEVEL = "INFO"
+
+# LLM API requests
+LLM_TIMEOUT_SECONDS = 300
+LLM_MAX_REQUEST_ATTEMPTS = 4
+LLM_RETRY_DELAY_SECONDS = 10
+# rate limits and server errors that may succeed when retried
+RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 
 # pipeline config file
 CONFIG_FILENAME = "config.json"
@@ -248,18 +256,57 @@ def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
     }
     data = json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request) as response:
-            response_body = json5.loads(response.read().decode())
-    except urllib.error.HTTPError as error:
-        response_body = error.read().decode()
-        raise RuntimeError(
-            f"LLM request failed with HTTP {error.code}: {response_body}"
-        ) from error
+    response_body = _send_request(request)
     try:
         return response_body["choices"][0]["message"]["content"]
     except (KeyError, IndexError) as error:
         raise RuntimeError(f"Unexpected LLM response: {response_body}") from error
+
+
+def _retry_delay(attempt, error):
+    """Return the seconds to wait before retrying after a failed ``attempt``.
+
+    Uses the Retry-After header of ``error`` if it has one in seconds.
+    """
+    retry_after = getattr(error, "headers", None) and error.headers.get("Retry-After")
+    if retry_after and retry_after.isdigit():
+        return int(retry_after)
+    return LLM_RETRY_DELAY_SECONDS * 2**attempt
+
+
+def _send_request(request):
+    """Send ``request`` and return the parsed JSON response.
+
+    Rate limits, server errors, timeouts and connection errors are retried up to
+    LLM_MAX_REQUEST_ATTEMPTS times in total. Raises RuntimeError if all attempts
+    fail or the error cannot be retried.
+    """
+    for attempt in range(LLM_MAX_REQUEST_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(
+                request, timeout=LLM_TIMEOUT_SECONDS
+            ) as response:
+                return json5.loads(response.read().decode())
+        except urllib.error.HTTPError as error:
+            message = f"HTTP {error.code}: {error.read().decode()}"
+            if error.code not in RETRYABLE_HTTP_CODES:
+                raise RuntimeError(f"LLM request failed with {message}") from error
+            last_error = error
+        except (urllib.error.URLError, TimeoutError) as error:
+            # HTTPError is a URLError, so it must be caught first
+            message = str(getattr(error, "reason", error))
+            last_error = error
+        if attempt == LLM_MAX_REQUEST_ATTEMPTS - 1:
+            break
+        delay = _retry_delay(attempt, last_error)
+        logger.warning(
+            f"LLM request failed ({message}). Retrying in {delay} seconds "
+            f"(attempt {attempt + 1} of {LLM_MAX_REQUEST_ATTEMPTS})."
+        )
+        time.sleep(delay)
+    raise RuntimeError(
+        f"LLM request failed after {LLM_MAX_REQUEST_ATTEMPTS} attempts: {message}"
+    ) from last_error
 
 
 def _read_config(config_dir):
