@@ -736,27 +736,45 @@ def _validate_steps(context, steps, reference_steps):
     return issues
 
 
-def _validate_step_descriptor(context, step, label):
-    """Check that the step's DESCRIPTOR_FILE exists in the new config directory.
+def _is_descriptor(path):
+    """Return True if ``path`` is a valid Boutiques descriptor."""
+    process = subprocess.run(["bosh", "validate", str(path)], capture_output=True)
+    return process.returncode == 0
 
-    Returns a list of issues.
+
+def _validate_step_descriptor(context, step, label):
+    """Check that the step's DESCRIPTOR_FILE names a valid descriptor file.
+
+    The file must be in the new config directory. Returns a list of issues.
     """
-    # The descriptor is not curated, so it must point to the existing file.
+    # The descriptor is not curated, so it must point to an existing file.
     descriptor_file = step.get("DESCRIPTOR_FILE")
-    if descriptor_file is None or (context.new_config_dir / descriptor_file).is_file():
+    if descriptor_file is None:
         return []
-    existing = sorted(path.name for path in context.new_config_dir.glob("*.json"))
+    descriptor_path = context.new_config_dir / descriptor_file
+    if (
+        Path(descriptor_file).name == descriptor_file
+        and descriptor_path.is_file()
+        and _is_descriptor(descriptor_path)
+    ):
+        return []
+    candidates = sorted(
+        path.name
+        for path in context.new_config_dir.glob("*.json")
+        if _is_descriptor(path)
+    )
     return [
-        f"{label}.DESCRIPTOR_FILE: {descriptor_file!r} not found. "
-        f"Existing .json files: {existing}."
+        f"{label}.DESCRIPTOR_FILE must be the name of one of these descriptor files: "
+        f"{candidates}, got {descriptor_file!r}."
     ]
 
 
 def _validate_step_files(step, reference_step, label):
     """Check the step's curated file names against ``reference_step``.
 
-    Each file must be set if and only if the reference sets it, keep the reference
-    base name and use the curated file extension. Returns a list of issues.
+    Each file must be set if and only if the reference sets it, be a file name
+    without a directory, keep the reference base name and use the curated file
+    extension. Returns a list of issues.
     """
     issues = []
     for key in STEP_FILE_KEYS:
@@ -769,6 +787,12 @@ def _validate_step_files(step, reference_step, label):
             )
             continue
         if file_name is None:
+            continue
+        if Path(file_name).name != file_name:
+            issues.append(
+                f"{label}.{key} must be a file name without a directory, "
+                f"got {file_name!r}."
+            )
             continue
         reference_stem = Path(reference_file_name).stem
         if Path(file_name).stem != reference_stem:
