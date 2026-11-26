@@ -494,10 +494,23 @@ def _parse_summary_section(response_text, key):
     return data[key]
 
 
+def _build_retry_prompt(user_prompt, response_text, issues):
+    """Add the previous ``response_text`` and its ``issues`` to ``user_prompt``."""
+    feedback = "\n".join(f"- {issue}" for issue in issues)
+    return (
+        f"{user_prompt}\n\n"
+        "Your previous attempt was not valid. It produced this:\n"
+        f"{response_text or '(empty response)'}\n\n"
+        "Fix these issues and provide the full corrected content:\n"
+        f"{feedback}"
+    )
+
+
 def _summarize_section(llm_config, user_prompt, key, max_retries):
     """Summarize one aspect of the diff using the LLM, retrying on failure."""
+    retry_prompt = user_prompt
     for attempt in range(max_retries + 1):
-        response_text = _call_llm(llm_config, SYSTEM_PROMPT, user_prompt)
+        response_text = _call_llm(llm_config, SYSTEM_PROMPT, retry_prompt)
         summary_section = _parse_summary_section(response_text, key)
         if isinstance(summary_section, str):
             return summary_section
@@ -506,14 +519,7 @@ def _summarize_section(llm_config, user_prompt, key, max_retries):
             raise RuntimeError(
                 f"Failed to summarize the {key} diff after {max_retries + 1} attempts."
             )
-        feedback = "\n".join(f"- {issue}" for issue in summary_section)
-        user_prompt = (
-            user_prompt
-            + "\n\nYour previous attempt was not valid. It produced this:"
-            + f"\n{response_text}\n"
-            + "Fix the issues and provide the full corrected JSON:\n"
-            + feedback
-        )
+        retry_prompt = _build_retry_prompt(user_prompt, response_text, summary_section)
 
 
 def _validate_file(entry):
@@ -846,21 +852,16 @@ def _curate_file(llm_config, path, build_prompt, validate, max_retries):
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     user_prompt = build_prompt()
+    retry_prompt = user_prompt
     for attempt in range(max_retries + 1):
-        response_text = _call_llm(llm_config, SYSTEM_PROMPT, user_prompt)
+        response_text = _call_llm(llm_config, SYSTEM_PROMPT, retry_prompt)
         path.write_text(response_text)
         issues = validate()
         if not issues:
             logger.info(f"Successfully curated file: {path}")
             return True
         logger.warning(f"Curated file has issues ({issues}): {path}")
-        if attempt < max_retries:
-            feedback = "\n".join(f"- {issue}" for issue in issues)
-            user_prompt = (
-                user_prompt
-                + "\n\nYour previous attempt was not valid. Fix these issues and "
-                "provide the full corrected content:\n" + feedback
-            )
+        retry_prompt = _build_retry_prompt(user_prompt, response_text, issues)
     logger.error(f"Failed to curate file after {max_retries + 1} attempts: {path}")
     return False
 
