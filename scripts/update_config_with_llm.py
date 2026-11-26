@@ -86,17 +86,17 @@ SYSTEM_PROMPT = (
     "standard pipelines in the field. "
     "You always follow the user's instructions exactly and "
     "always output only valid JSON5 content ('//' comments are allowed) "
-    "without markdown, explanations, or code fences. Keep all comments in the output."
+    "without markdown, explanations, or code fences."
 )
 
 ROLE_GUIDANCE = {
     "INVOCATION_FILE": (
         "This is a Boutiques invocation file for the pipeline's descriptor. "
-        "Provide a concrete value for every input, replacing placeholders "
-        "such as 'example_<name>' and '/path/to/<name>'. Use the Nipoppy "
-        "template variables in the substitutions section below for dataset "
-        "paths. Never hardcode paths. Do not include optional fields if the value is "
-        "the same as the default in the descriptor."
+        "Provide a concrete value for every required input, replacing placeholders "
+        "such as 'example_<name>' and '/path/to/<name>'. Include an optional input "
+        "only if its value differs from the default in the descriptor. Use the "
+        "Nipoppy template variables in the substitutions section below for dataset "
+        "paths. Never hardcode paths."
     ),
     "HPC_CONFIG_FILE": (
         "This is a job scheduler configuration file. Provide sensible values "
@@ -111,13 +111,13 @@ ROLE_GUIDANCE = {
         "This is the main pipeline configuration file. Keep the NAME, VERSION, "
         "PIPELINE_TYPE, and SCHEMA_VERSION fields unchanged. Make changes only to "
         "CONTAINER_CONFIG (for example BIND_PATHS and ENV_VARS), STEPS and "
-        "VARIABLES. Prefer reusing existing variables from the reference file."
+        "VARIABLES. Prefer reusing existing variables from the reference file. "
         "The STEPS field must have the same number of steps as the reference file, "
-        "with the same step names, but file names should have the .json5 extension "
-        "(except DESCRIPTOR_FILE and PYBIDS_IGNORE_FILE, which should keep the "
-        "same file name) and other "
-        "non-file fields should be kept as they are unless the reference file "
-        "explicitly defines a value."
+        "with the same step names. File names must have the .json5 extension, "
+        "except DESCRIPTOR_FILE, which must keep the file name from the current "
+        "file, and PYBIDS_IGNORE_FILE, which must keep the file name from the "
+        "reference file. Other non-file fields must keep their current value "
+        "unless the reference file defines a value."
     ),
 }
 
