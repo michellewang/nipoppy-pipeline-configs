@@ -43,6 +43,7 @@ jobs:
       # paths below should be outside the configs repo,
       STARTING_CONFIG_DIR: starting-config
       DIFF_FILENAME: source-code.diff
+      PR_DESCRIPTION_FILENAME: pr-description.md
       REFERENCE_CONFIG_DIR: nipoppy-pipeline-configs/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.reference-version }}
       OUTPUT_CONFIG_DIR: nipoppy-pipeline-configs/pipelines/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}
     steps:
@@ -111,10 +112,21 @@ jobs:
             ${{ env.STARTING_CONFIG_DIR }} \
             --output-dir ${{ env.OUTPUT_CONFIG_DIR }} \
             --reference-dir ${{ env.REFERENCE_CONFIG_DIR }} \
-            --diff-file ${{ env.DIFF_FILENAME }}
+            --diff-file ${{ env.DIFF_FILENAME }} \
+            --pr-description-out ${{ env.PR_DESCRIPTION_FILENAME }}
+      # the next steps also run if curation failed, so the files can be fixed by hand
+      # the PR description only exists if curation started
+      - name: Add PR description to job summary
+        if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
+        run: cat ${{ env.PR_DESCRIPTION_FILENAME }} >> $GITHUB_STEP_SUMMARY
       - name: Open PR
+        if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
         uses: peter-evans/create-pull-request@v8
         with:
           path: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}
           token: ${{ secrets.PR_PAT }}
           branch: bot/draft-${{ matrix.name }}-${{ matrix.version }}
+          title: Add ${{ matrix.name }} ${{ matrix.version }}
+          commit-message: Add ${{ matrix.name }} ${{ matrix.version }} config files
+          body-path: ${{ env.PR_DESCRIPTION_FILENAME }}
+          draft: true

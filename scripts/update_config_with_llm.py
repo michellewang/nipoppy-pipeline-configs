@@ -13,7 +13,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import json5
@@ -69,6 +69,9 @@ INVOCATION_PLACEHOLDER_PATTERN = re.compile(
     r"example_[a-zA-Z0-9_]+|/path/to/[a-zA-Z0-9_]+"
 )
 TRACKER_PLACEHOLDER_MARKER = "_example.txt"
+
+# GitHub limit
+PR_DESCRIPTION_MAX_CHARS = 65536
 
 # keys of the structured diff summary produced by the LLM
 DIFF_SUMMARY_KEYS = ("cli", "output_files")
@@ -160,6 +163,32 @@ class FileEntry:
     descriptor_path: Path | None = None
 
 
+@dataclass
+class FileOutcome:
+    """Summary of what the run did with one file in the output directory."""
+
+    path: Path
+    role: str
+    step_name: str
+    action: str
+    # path of the reference version of the file, used for the PR description diff
+    reference_path: Path | None = None
+    n_attempts: int = 0
+    passed: bool | None = None
+
+
+@dataclass
+class RunStats:
+    """LLM usage over one run."""
+
+    n_llm_calls: int = 0
+    llm_seconds: float = 0.0
+    n_request_retries: int = 0
+
+
+RUN_STATS = RunStats()
+
+
 class LazyDiffSummary:
     """A diff summary whose sections are computed on first access."""
 
@@ -202,6 +231,10 @@ class LazyDiffSummary:
             )
         return self._output_files
 
+    def computed_sections(self):
+        """Return the sections computed so far, as a dict with None if not computed."""
+        return {"cli": self._cli, "output_files": self._output_files}
+
 
 @dataclass
 class Context:
@@ -221,6 +254,8 @@ class Context:
     diff_summary: LazyDiffSummary | None = None
     descriptor_diff: str | None = None
     substitutions: dict | None = None
+    llm_model: str | None = None
+    file_outcomes: list[FileOutcome] = field(default_factory=list)
 
 
 def _get_llm_config_from_env():
@@ -265,6 +300,7 @@ def _call_llm(llm_config: LLMConfig, system_prompt, user_prompt, temperature=0):
     }
     data = json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    RUN_STATS.n_llm_calls += 1
     response_body = _send_request(request)
     try:
         choice = response_body["choices"][0]
@@ -305,11 +341,7 @@ def _send_request(request):
             with urllib.request.urlopen(
                 request, timeout=LLM_TIMEOUT_SECONDS
             ) as response:
-                response_body = json5.loads(response.read().decode())
-            logger.info(
-                f"LLM responded in {time.monotonic() - start_time:.0f} seconds."
-            )
-            return response_body
+                return json5.loads(response.read().decode())
         except urllib.error.HTTPError as error:
             message = f"HTTP {error.code}: {error.read().decode()}"
             if error.code not in RETRYABLE_HTTP_CODES:
@@ -319,9 +351,14 @@ def _send_request(request):
             # HTTPError is a URLError, so it must be caught first
             message = str(getattr(error, "reason", error))
             last_error = error
+        finally:
+            elapsed = time.monotonic() - start_time
+            RUN_STATS.llm_seconds += elapsed
+            logger.info(f"LLM request took {elapsed:.0f} seconds.")
         if attempt == LLM_MAX_REQUEST_ATTEMPTS - 1:
             break
         delay = _retry_delay(attempt, last_error)
+        RUN_STATS.n_request_retries += 1
         logger.warning(
             f"LLM request failed ({message}). Retrying in {delay} seconds "
             f"(attempt {attempt + 1} of {LLM_MAX_REQUEST_ATTEMPTS})."
@@ -848,7 +885,7 @@ def _copy_reference_file(context, entry):
 def _curate_file(llm_config, path, build_prompt, validate, max_retries):
     """Curate a single file using the LLM, retrying on validation failures.
 
-    Returns True if the file passed validation.
+    Returns whether the file passed validation and the number of LLM attempts.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     user_prompt = build_prompt()
@@ -859,11 +896,11 @@ def _curate_file(llm_config, path, build_prompt, validate, max_retries):
         issues = validate()
         if not issues:
             logger.info(f"Successfully curated file: {path}")
-            return True
+            return True, attempt + 1
         logger.warning(f"Curated file has issues ({issues}): {path}")
         retry_prompt = _build_retry_prompt(user_prompt, response_text, issues)
     logger.error(f"Failed to curate file after {max_retries + 1} attempts: {path}")
-    return False
+    return False, max_retries + 1
 
 
 def _curate_config_file(llm_config, context, max_retries):
@@ -873,7 +910,7 @@ def _curate_config_file(llm_config, context, max_retries):
     """
     config_path = context.new_config_dir / CONFIG_FILENAME
     logger.info(f"Curating config file: {config_path}")
-    curated = _curate_file(
+    passed, n_attempts = _curate_file(
         llm_config,
         config_path,
         lambda: _build_curation_prompt(
@@ -883,7 +920,18 @@ def _curate_config_file(llm_config, context, max_retries):
         lambda: _validate_config_file(context),
         max_retries,
     )
-    if not curated:
+    context.file_outcomes.append(
+        FileOutcome(
+            path=config_path,
+            role="CONFIG_FILE",
+            step_name="",
+            action="curated",
+            reference_path=context.reference_config_dir / CONFIG_FILENAME,
+            n_attempts=n_attempts,
+            passed=passed,
+        )
+    )
+    if not passed:
         # the step files are matched to the reference using this config
         raise RuntimeError(
             f"Failed to curate {config_path}, so the step files were not curated."
@@ -900,15 +948,28 @@ def _refresh_context_from_config(context):
 def _curate_config_files(llm_config, context, max_retries):
     """Curate the step config files using the LLM, retrying on validation failures."""
     for entry in context.new_files.values():
-        # if a file is missing from the starting config, copy the reference version
-        if entry.role in COPIED_STEP_FILE_KEYS or not entry.path.exists():
-            _copy_reference_file(context, entry)
+        outcome = FileOutcome(
+            path=entry.path,
+            role=entry.role,
+            step_name=entry.step_name,
+            action="curated",
+            reference_path=context.reference_files[
+                _file_key(entry.step_name, entry.role)
+            ].path,
+        )
+        context.file_outcomes.append(outcome)
         if entry.role in COPIED_STEP_FILE_KEYS:
+            _copy_reference_file(context, entry)
+            outcome.action = "copied from reference"
             continue
+        # if a file is missing from the starting config, copy the reference version
+        if not entry.path.exists():
+            _copy_reference_file(context, entry)
+            outcome.action = "created from reference, then curated"
         logger.info(
             f"Curating {entry.role} file for step {entry.step_name}: {entry.path}"
         )
-        _curate_file(
+        outcome.passed, outcome.n_attempts = _curate_file(
             llm_config,
             entry.path,
             lambda: _build_curation_prompt(context, entry),
@@ -918,12 +979,18 @@ def _curate_config_files(llm_config, context, max_retries):
 
 
 def _remove_unused_files(starting_files, files):
-    """Delete the paths of ``starting_files`` that are not used in ``files``."""
+    """Delete the paths of ``starting_files`` that are not used in ``files``.
+
+    Returns the entries of the deleted files.
+    """
     used_paths = {entry.path for entry in files.values()}
+    removed = []
     for entry in starting_files.values():
         if entry.path not in used_paths and entry.path.exists():
             entry.path.unlink()
+            removed.append(entry)
             logger.info(f"Removed file not used by the curated config: {entry.path}")
+    return removed
 
 
 def _validate_output(context):
@@ -939,6 +1006,118 @@ def _validate_output(context):
     return issues
 
 
+def _format_duration(seconds):
+    """Format ``seconds`` as minutes and seconds, e.g. "3 min 05 s"."""
+    minutes, seconds = divmod(round(seconds), 60)
+    return f"{minutes} min {seconds:02d} s"
+
+
+def _file_diff(outcome, context):
+    """Return the unified diff from the reference version of a file to the new one.
+
+    Returns an empty string if the contents are the same.
+    """
+    return "\n".join(
+        difflib.unified_diff(
+            outcome.reference_path.read_text().splitlines(),
+            outcome.path.read_text().splitlines(),
+            fromfile=f"{context.reference_version}/{outcome.reference_path.name}",
+            tofile=f"{context.pipeline_version}/{outcome.path.name}",
+            lineterm="",
+        )
+    )
+
+
+def _format_diff_block(name, diff, max_chars):
+    """Format ``diff`` as a collapsible Markdown block.
+
+    Diffs longer than ``max_chars`` characters are cut off.
+    """
+    if len(diff) > max_chars:
+        diff = diff[:max_chars] + "\n... (diff cut off, too long)"
+    return f"<details><summary>{name}</summary>\n\n```diff\n{diff}\n```\n</details>"
+
+
+def _build_pr_description(context, issues):
+    """Build a Markdown PR description of the run.
+
+    ``issues`` are the problems left in the curated config. The description stays
+    under PR_DESCRIPTION_MAX_CHARS characters by cutting off long diffs.
+    """
+    sections = [
+        f"## Add {context.pipeline_name} {context.pipeline_version}",
+        (
+            f"Config files for the {context.pipeline_type} pipeline "
+            f"{context.pipeline_name} {context.pipeline_version}, curated by the LLM "
+            f"`{context.llm_model}` using version {context.reference_version} as "
+            "the reference."
+        ),
+    ]
+
+    summary_lines = ["### Changes between versions"]
+    computed = context.diff_summary.computed_sections() if context.diff_summary else {}
+    for key, label in (("cli", "Command line"), ("output_files", "Output files")):
+        text = computed.get(key)
+        summary_lines.append(f"**{label}:** {text or '_not computed_'}")
+    sections.append("\n\n".join(summary_lines))
+
+    rows = [
+        "### Files",
+        "| File | Step | Role | Action | LLM attempts |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for outcome in context.file_outcomes:
+        attempts = str(outcome.n_attempts) if outcome.n_attempts else ""
+        if outcome.passed is False:
+            attempts += " (failed)"
+        rows.append(
+            f"| `{outcome.path.name}` | {outcome.step_name} | {outcome.role} | "
+            f"{outcome.action} | {attempts} |"
+        )
+    sections.append("\n".join(rows))
+
+    if issues:
+        # paths relative to the output directory are shorter and runner-independent
+        prefixes = {
+            f"{context.new_config_dir.resolve()}/",
+            f"{context.new_config_dir}/",
+        }
+        for prefix in prefixes:
+            issues = [issue.replace(prefix, "") for issue in issues]
+        issue_lines = "\n".join(f"- {issue}" for issue in issues)
+        sections.append(
+            "### Validation\n\n:x: The curated config still has issues:\n\n"
+            f"{issue_lines}"
+        )
+    else:
+        sections.append("### Validation\n\n:white_check_mark: All checks passed.")
+
+    sections.append(
+        "### Run details\n\n"
+        f"- LLM calls: {RUN_STATS.n_llm_calls}\n"
+        f"- Time spent on LLM requests: {_format_duration(RUN_STATS.llm_seconds)}\n"
+        f"- Retried API requests: {RUN_STATS.n_request_retries}"
+    )
+
+    diffs = []
+    for outcome in context.file_outcomes:
+        if outcome.action == "removed" or not outcome.path.exists():
+            continue
+        diff = _file_diff(outcome, context)
+        if diff:
+            diffs.append((outcome.path.name, diff))
+    if diffs:
+        heading = f"### Changes from version {context.reference_version}"
+        # room left for the diff blocks, shared equally between them
+        overhead = len("\n\n".join([*sections, heading])) + 200 * len(diffs)
+        max_chars = max((PR_DESCRIPTION_MAX_CHARS - overhead) // len(diffs), 0)
+        blocks = [_format_diff_block(name, diff, max_chars) for name, diff in diffs]
+        # the diffs go before the run details
+        sections.insert(-1, "\n\n".join([heading, *blocks]))
+
+    return "\n\n".join(sections) + "\n"
+
+
 def update_config_with_llm(
     starting_dir: str | Path,
     output_dir: str | Path,
@@ -946,14 +1125,20 @@ def update_config_with_llm(
     diff_path: str | Path,
     max_retries: int = DEFAULT_N_MAX_RETRIES,
     substitutions_reference_path: str | Path | None = None,
+    pr_description_path: str | Path | None = None,
 ):
     """Write curated pipeline config files to ``output_dir`` using an LLM.
 
     The files in ``starting_dir`` are copied to ``output_dir`` and curated there,
     using the curated config in ``reference_dir`` as an example. Raises
     FileExistsError if ``output_dir`` already exists.
+
+    If ``pr_description_path`` is given, a Markdown PR description is written there
+    once curation has started, even if it fails.
     """
+    global RUN_STATS
     llm_config = _get_llm_config_from_env()
+    RUN_STATS = RunStats()
 
     starting_dir = Path(starting_dir)
     output_dir = Path(output_dir)
@@ -975,12 +1160,30 @@ def update_config_with_llm(
         raise
     context.substitutions = _read_substitutions_reference(substitutions_reference_path)
     context.diff_summary = LazyDiffSummary(llm_config, context, max_retries)
-    _curate_config_file(llm_config, context, max_retries)
-    starting_files = context.new_files
-    _refresh_context_from_config(context)
-    _remove_unused_files(starting_files, context.new_files)
-    _curate_config_files(llm_config, context, max_retries)
-    issues = _validate_output(context)
+    context.llm_model = llm_config.model
+    try:
+        _curate_config_file(llm_config, context, max_retries)
+        starting_files = context.new_files
+        _refresh_context_from_config(context)
+        for entry in _remove_unused_files(starting_files, context.new_files):
+            context.file_outcomes.append(
+                FileOutcome(
+                    path=entry.path,
+                    role=entry.role,
+                    step_name=entry.step_name,
+                    action="removed",
+                )
+            )
+        _curate_config_files(llm_config, context, max_retries)
+        issues = _validate_output(context)
+    except Exception as error:
+        if pr_description_path is not None:
+            Path(pr_description_path).write_text(
+                _build_pr_description(context, [f"The run stopped early: {error}"])
+            )
+        raise
+    if pr_description_path is not None:
+        Path(pr_description_path).write_text(_build_pr_description(context, issues))
     if issues:
         raise RuntimeError(
             f"Config still has issues after curation: {issues}. "
@@ -1025,7 +1228,7 @@ def _build_parser():
     parser.add_argument(
         "--pr-description-out",
         type=Path,
-        help="Path to write a markdown PR description summarizing the changes.",
+        help="Path to write a Markdown PR description to.",
     )
     parser.add_argument(
         "--max-retries",
@@ -1073,6 +1276,7 @@ def main():
         max_retries=args.max_retries,
         diff_path=args.diff_file,
         substitutions_reference_path=args.substitutions_reference,
+        pr_description_path=args.pr_description_out,
     )
 
 
