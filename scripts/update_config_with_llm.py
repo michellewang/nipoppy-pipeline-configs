@@ -109,9 +109,13 @@ ROLE_GUIDANCE = {
         "for walltime, CPU core count, and memory."
     ),
     "TRACKER_CONFIG_FILE": (
-        "This file describes the output files the pipeline produces as a list of "
-        "paths. Replace the example output filename '*_example.txt' "
-        "with concrete output patterns."
+        "This file lists the output files that show a participant and session were "
+        "processed, as paths relative to the pipeline's output directory. Start "
+        "from the paths in the reference file and do not add new tracked outputs. "
+        "Use the summary of changes to update the paths: change a path if the file "
+        "was renamed or moved, and remove a path if the pipeline no longer produces "
+        "the file. Keep all other paths unchanged. Replace the example output "
+        "filename '*_example.txt' with these paths."
     ),
     "CONFIG_FILE": (
         "This is the main pipeline configuration file. Keep the NAME, VERSION, "
@@ -528,9 +532,12 @@ def _build_cli_summary_prompt(context: Context) -> str:
         f"and the current version {context.pipeline_version} of the pipeline's "
         "Boutiques descriptor:\n"
         f"{context.descriptor_diff}\n\n"
-        "Summarize in detail the changes in this diff that relate to command-line "
-        'arguments. Produce a JSON response with key "cli", whose value is a '
-        "string. If there are no relevant changes, report 'No changes'."
+        "List the command-line arguments that were added, removed or renamed, or "
+        "whose default or allowed values changed. Write one short line per "
+        "argument, e.g. '- added --example-option (choices: a, b)'. "
+        "Ignore changes to descriptions and documentation links. "
+        'Produce a JSON response with key "cli", whose value is a string. '
+        "If there are no relevant changes, report 'No changes'."
     )
 
 
@@ -541,11 +548,14 @@ def _build_output_files_summary_prompt(context: Context) -> str:
         f"and the current version {context.pipeline_version} of the pipeline's source "
         "code:\n"
         f"{context.diff}\n\n"
-        "Summarize in detail the changes in this diff that relate to the output files "
-        "produced by the pipeline (for example, new, removed, or renamed output "
-        'files). Produce a JSON response with key "output_files", whose value is a '
-        "string. Always include file paths or file path patterns in your summary. "
-        "If there are no relevant changes, report 'No changes'."
+        "List the changes in this diff to the paths of the output files the pipeline "
+        "writes: files that are added, removed, renamed or moved. Write one short "
+        "line per change with the path patterns relative to the output directory, "
+        "e.g. '- renamed: sub-<label>/sub-<label>_qc.json -> "
+        "sub-<label>/sub-<label>_desc-qc.json'. "
+        "Do not describe workflows, options or other code changes. "
+        'Produce a JSON response with key "output_files", whose value is a string. '
+        "If no output paths changed, report 'No changes'."
     )
 
 
