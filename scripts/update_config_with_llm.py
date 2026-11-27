@@ -13,7 +13,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SUBSTITUTIONS_REFERENCE = REPO_ROOT / "data" / "substitutions_reference.json"
 DEFAULT_N_MAX_RETRIES = 3
 DEFAULT_LOG_LEVEL = "INFO"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 # LLM API requests
 LLM_TIMEOUT_SECONDS = 300
@@ -88,6 +91,7 @@ ROLE_LABELS = {
 
 # keys of the structured diff summary produced by the LLM
 DIFF_SUMMARY_KEYS = ("cli", "output_files")
+DIFF_SUMMARY_LABELS = {"cli": "command-line", "output_files": "output file"}
 
 # which diff summary sections are relevant to each curated file role
 DIFF_SUMMARY_SECTIONS_BY_ROLE = {
@@ -393,7 +397,7 @@ def _send_request(request: urllib.request.Request) -> Any:
         RUN_STATS.n_request_retries += 1
         logger.warning(
             f"LLM request failed ({message}). Retrying in {delay} seconds "
-            f"(attempt {attempt + 1} of {LLM_MAX_REQUEST_ATTEMPTS})."
+            f"(request {attempt + 1} of {LLM_MAX_REQUEST_ATTEMPTS})."
         )
         time.sleep(delay)
     raise RuntimeError(
@@ -608,13 +612,22 @@ def _summarize_section(
     llm_config: LLMConfig, user_prompt: str, key: str, max_retries: int
 ) -> str:
     """Summarize one aspect of the diff using the LLM, retrying on failure."""
+    label = f"{DIFF_SUMMARY_LABELS.get(key, key)} summary"
+    n_attempts = max_retries + 1
     retry_prompt = user_prompt
-    for _ in range(max_retries + 1):
+    for attempt in range(n_attempts):
+        logger.info(
+            f"Requesting the {label} from the LLM "
+            f"(attempt {attempt + 1} of {n_attempts})."
+        )
         response_text = _call_llm(llm_config, SYSTEM_PROMPT, retry_prompt)
         summary_section = _parse_summary_section(response_text, key)
         if isinstance(summary_section, str):
             return summary_section
-        logger.warning(f"{key} summary has issues ({summary_section})")
+        logger.warning(
+            f"The {label} has issues (attempt {attempt + 1} of {n_attempts}):\n"
+            f"{_format_issues(summary_section)}"
+        )
         retry_prompt = _build_retry_prompt(user_prompt, response_text, summary_section)
     raise RuntimeError(
         f"Failed to summarize the {key} diff after {max_retries + 1} attempts."
@@ -953,6 +966,30 @@ def _validate_step_fields(
     return issues
 
 
+def _count(n: int, noun: str) -> str:
+    """Format ``n`` with ``noun`` in the singular or plural, e.g. "2 attempts"."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _format_issues(issues: Sequence[str]) -> str:
+    """Format ``issues`` as an indented list, one issue per line."""
+    return "\n".join(f"  - {issue}" for issue in issues)
+
+
+@contextmanager
+def _log_group(title: str) -> Iterator[None]:
+    """Fold the log lines written inside this block in the GitHub Actions log."""
+    in_actions = os.getenv("GITHUB_ACTIONS") == "true"
+    if in_actions:
+        # workflow commands must start the line, so they bypass the log format
+        print(f"::group::{title}", file=sys.stderr, flush=True)
+    try:
+        yield
+    finally:
+        if in_actions:
+            print("::endgroup::", file=sys.stderr, flush=True)
+
+
 def _copy_reference_file(context: Context, entry: FileEntry) -> None:
     """Copy the reference version of ``entry`` to ``entry.path``."""
     reference_entry = context.reference_files[_file_key(entry.step_name, entry.role)]
@@ -972,19 +1009,27 @@ def _curate_file(
     Returns whether the file passed validation and the number of LLM attempts.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    n_attempts = max_retries + 1
     user_prompt = build_prompt()
     retry_prompt = user_prompt
-    for attempt in range(max_retries + 1):
+    for attempt in range(n_attempts):
+        logger.info(
+            f"Requesting {path.name} from the LLM "
+            f"(attempt {attempt + 1} of {n_attempts})."
+        )
         response_text = _call_llm(llm_config, SYSTEM_PROMPT, retry_prompt)
         path.write_text(response_text)
         issues = validate()
         if not issues:
-            logger.info(f"Successfully curated file: {path}")
+            logger.info(f"Curated {path.name} in {_count(attempt + 1, 'attempt')}.")
             return True, attempt + 1
-        logger.warning(f"Curated file has issues ({issues}): {path}")
+        logger.warning(
+            f"{path.name} has issues (attempt {attempt + 1} of {n_attempts}):\n"
+            f"{_format_issues(issues)}"
+        )
         retry_prompt = _build_retry_prompt(user_prompt, response_text, issues)
-    logger.error(f"Failed to curate file after {max_retries + 1} attempts: {path}")
-    return False, max_retries + 1
+    logger.error(f"Failed to curate {path.name} after {n_attempts} attempts.")
+    return False, n_attempts
 
 
 def _curate_config_file(
@@ -995,17 +1040,19 @@ def _curate_config_file(
     Raises RuntimeError if the config is still invalid after all retries.
     """
     config_path = context.new_config_dir / CONFIG_FILENAME
-    logger.info(f"Curating config file: {config_path}")
-    passed, n_attempts = _curate_file(
-        llm_config,
-        config_path,
-        lambda: _build_curation_prompt(
-            context,
-            FileEntry(role="CONFIG_FILE", path=config_path, step_name=""),
-        ),
-        lambda: _validate_config_file(context),
-        max_retries,
-    )
+    title = f"{CONFIG_FILENAME} ({ROLE_LABELS['CONFIG_FILE']})"
+    with _log_group(title):
+        logger.info(f"Curating {title}.")
+        passed, n_attempts = _curate_file(
+            llm_config,
+            config_path,
+            lambda: _build_curation_prompt(
+                context,
+                FileEntry(role="CONFIG_FILE", path=config_path, step_name=""),
+            ),
+            lambda: _validate_config_file(context),
+            max_retries,
+        )
     context.file_outcomes.append(
         FileOutcome(
             path=config_path,
@@ -1046,24 +1093,32 @@ def _curate_config_files(
             ].path,
         )
         context.file_outcomes.append(outcome)
+        title = (
+            f"{entry.path.name} ({ROLE_LABELS.get(entry.role, entry.role)}, "
+            f"step {entry.step_name})"
+        )
         if entry.role in COPIED_STEP_FILE_KEYS:
             _copy_reference_file(context, entry)
             outcome.action = "copied from reference"
+            logger.info(f"Copied {title} from the reference.")
             continue
-        # if a file is missing from the starting config, copy the reference version
-        if not entry.path.exists():
-            _copy_reference_file(context, entry)
-            outcome.action = "created from reference, then curated"
-        logger.info(
-            f"Curating {entry.role} file for step {entry.step_name}: {entry.path}"
-        )
-        outcome.passed, outcome.n_attempts = _curate_file(
-            llm_config,
-            entry.path,
-            lambda: _build_curation_prompt(context, entry),
-            lambda: _validate_file(entry),
-            max_retries,
-        )
+        with _log_group(title):
+            # if a file is missing from the starting config, copy the reference
+            if not entry.path.exists():
+                _copy_reference_file(context, entry)
+                outcome.action = "created from reference, then curated"
+                logger.info(
+                    f"{entry.path.name} is not in the starting config, so curating "
+                    "a copy of the reference version."
+                )
+            logger.info(f"Curating {title}.")
+            outcome.passed, outcome.n_attempts = _curate_file(
+                llm_config,
+                entry.path,
+                lambda: _build_curation_prompt(context, entry),
+                lambda: _validate_file(entry),
+                max_retries,
+            )
 
 
 def _remove_unused_files(
@@ -1079,7 +1134,7 @@ def _remove_unused_files(
         if entry.path not in used_paths and entry.path.exists():
             entry.path.unlink()
             removed.append(entry)
-            logger.info(f"Removed file not used by the curated config: {entry.path}")
+            logger.info(f"Removed {entry.path.name}: not used by the curated config.")
     return removed
 
 
@@ -1307,6 +1362,35 @@ def _build_pr_description(context: Context, issues: Sequence[str]) -> str:
     return "\n\n".join(sections) + "\n"
 
 
+def _format_run_summary(context: Context, issues: Sequence[str]) -> str:
+    """Summarize the run in one line, with the validation result."""
+    n_curated = sum(1 for outcome in context.file_outcomes if outcome.n_attempts)
+    n_copied = sum(
+        1 for outcome in context.file_outcomes if outcome.action.startswith("copied")
+    )
+    n_removed = sum(
+        1 for outcome in context.file_outcomes if outcome.action == "removed"
+    )
+    validation = (
+        f"validation found {_count(len(issues), 'issue')}"
+        if issues
+        else "validation passed"
+    )
+    return (
+        f"Finished in {_format_duration(time.monotonic() - RUN_STATS.start_time)} "
+        f"with {_count(RUN_STATS.n_llm_calls, 'LLM call')}: {n_curated} files "
+        f"curated, {n_copied} copied, {n_removed} removed; {validation}."
+    )
+
+
+def _write_pr_description(
+    path: str | Path, context: Context, issues: Sequence[str]
+) -> None:
+    """Write the PR description of the run to ``path``."""
+    Path(path).write_text(_build_pr_description(context, issues))
+    logger.info(f"Wrote the PR description to {path}.")
+
+
 def update_config_with_llm(
     starting_dir: str | Path,
     output_dir: str | Path,
@@ -1371,18 +1455,21 @@ def update_config_with_llm(
                 )
             )
         _curate_config_files(llm_config, context, max_retries)
+        logger.info("Validating the curated config.")
         issues = _validate_output(context)
     except Exception as error:
         if pr_description_path is not None:
-            Path(pr_description_path).write_text(
-                _build_pr_description(context, [f"The run stopped early: {error}"])
+            _write_pr_description(
+                pr_description_path, context, [f"The run stopped early: {error}"]
             )
         raise
     if pr_description_path is not None:
-        Path(pr_description_path).write_text(_build_pr_description(context, issues))
+        _write_pr_description(pr_description_path, context, issues)
+    logger.info(_format_run_summary(context, issues))
     if issues:
         raise RuntimeError(
-            f"Config still has issues after curation: {issues}. "
+            "Config still has issues after curation:\n"
+            f"{_format_issues(issues)}\n"
             f"The curated files were left in {output_dir}."
         )
 
@@ -1398,8 +1485,15 @@ class _GitHubActionsFormatter(logging.Formatter):
             command = "warning"
         else:
             return message
+        # the annotation shows the level and GitHub adds timestamps, so the
+        # annotation only has the message and traceback
+        annotation = record.getMessage()
+        if record.exc_text:
+            annotation += f"\n{record.exc_text}"
         # newlines must be escaped so the whole message is in the annotation
-        escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        escaped = (
+            annotation.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        )
         return f"::{command}::{escaped}"
 
 
@@ -1497,10 +1591,19 @@ def main() -> None:
     """Curate pipeline config files as set by the command-line arguments."""
     parser = _build_parser()
     args = parser.parse_args()
-    logging.basicConfig(level=args.log_level, stream=sys.stderr)
+    logging.basicConfig(
+        level=args.log_level,
+        format=LOG_FORMAT,
+        datefmt=LOG_DATE_FORMAT,
+        stream=sys.stderr,
+    )
+    # Nipoppy's logger logs DEBUG messages regardless of the root level
+    logging.getLogger("nipoppy").setLevel(args.log_level)
     if os.getenv("GITHUB_ACTIONS") == "true":
         for handler in logging.getLogger().handlers:
-            handler.setFormatter(_GitHubActionsFormatter(logging.BASIC_FORMAT))
+            handler.setFormatter(
+                _GitHubActionsFormatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
+            )
 
     update_config_with_llm(
         starting_dir=args.starting_dir,
