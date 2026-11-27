@@ -121,7 +121,9 @@ jobs:
             --output-dir ${{ env.OUTPUT_CONFIG_DIR }} \
             --reference-dir ${{ env.REFERENCE_CONFIG_DIR }} \
             --diff-file ${{ env.DIFF_FILENAME }} \
-            --pr-description-out ${{ env.PR_DESCRIPTION_FILENAME }}
+            --pr-description-out ${{ env.PR_DESCRIPTION_FILENAME }} \
+            --github-repo ${{ matrix.github-repo }} \
+            --version-source ${{ matrix.version-source }}
       # the next steps also run if curation failed, so the files can be fixed by hand
       # the PR description only exists if curation started
       - name: Add PR description to job summary

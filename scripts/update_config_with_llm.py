@@ -76,6 +76,16 @@ TRACKER_PLACEHOLDER_MARKER = "_example.txt"
 # GitHub limit
 PR_DESCRIPTION_MAX_CHARS = 65536
 
+# file roles as shown in the PR description
+ROLE_LABELS = {
+    "CONFIG_FILE": "pipeline config",
+    "DESCRIPTOR_FILE": "Boutiques descriptor",
+    "INVOCATION_FILE": "invocation",
+    "HPC_CONFIG_FILE": "HPC config",
+    "TRACKER_CONFIG_FILE": "tracker",
+    PYBIDS_IGNORE_FILE_KEY: "PyBIDS ignore patterns",
+}
+
 # keys of the structured diff summary produced by the LLM
 DIFF_SUMMARY_KEYS = ("cli", "output_files")
 
@@ -191,6 +201,7 @@ class RunStats:
     n_llm_calls: int = 0
     llm_seconds: float = 0.0
     n_request_retries: int = 0
+    start_time: float = field(default_factory=time.monotonic)
 
 
 RUN_STATS = RunStats()
@@ -265,6 +276,11 @@ class Context:
     descriptor_diff: str | None = None
     substitutions: dict | None = None
     llm_model: str | None = None
+    max_retries: int = DEFAULT_N_MAX_RETRIES
+    # GitHub repository of the pipeline as "owner/name", for links to its changes
+    github_repo: str | None = None
+    # "releases" if the pipeline publishes GitHub releases, "tags" if only tags
+    version_source: str | None = None
     file_outcomes: list[FileOutcome] = field(default_factory=list)
 
 
@@ -1112,43 +1128,153 @@ def _format_diff_block(name: str, diff: str, max_chars: int) -> str:
     return f"<details><summary>{name}</summary>\n\n```diff\n{diff}\n```\n</details>"
 
 
+def _format_line_changes(diff: str | None) -> str:
+    """Summarize ``diff`` as added and removed line counts, e.g. "+3 / -1".
+
+    Returns "identical" for an empty diff and an empty string for None.
+    """
+    if diff is None:
+        return ""
+    if not diff:
+        return "identical"
+    lines = diff.splitlines()
+    n_added = sum(1 for line in lines if line[:1] == "+" and line[:3] != "+++")
+    n_removed = sum(1 for line in lines if line[:1] == "-" and line[:3] != "---")
+    return f"+{n_added} / -{n_removed}"
+
+
+def _format_upstream_changes(context: Context) -> str:
+    """Format the LLM summaries of the changes between pipeline versions."""
+    intro = (
+        "Summarized by the LLM from the descriptor and source code diffs, not checked."
+    )
+    if context.github_repo is not None:
+        url = f"https://github.com/{context.github_repo}"
+        compare_url = (
+            f"{url}/compare/{context.reference_version}...{context.pipeline_version}"
+        )
+        if context.version_source == "releases":
+            release_url = f"{url}/releases/tag/{context.pipeline_version}"
+            intro += (
+                f" See the [release notes]({release_url})"
+                f" and [all changes]({compare_url})."
+            )
+        else:
+            # tagged versions may have no release page
+            intro += f" See [all changes]({compare_url})."
+    computed = context.diff_summary.computed_sections() if context.diff_summary else {}
+    not_computed = "_not computed_"
+    return "\n\n".join(
+        [
+            "### Upstream changes",
+            intro,
+            "#### Command line",
+            computed.get("cli") or not_computed,
+            "<details><summary>Output files</summary>",
+            computed.get("output_files") or not_computed,
+            "</details>",
+        ]
+    )
+
+
+def _format_files_table(context: Context, diffs: dict[Path, str]) -> str:
+    """Format a table of what the run did with each file.
+
+    ``diffs`` maps file paths to their diff against the reference version. The
+    step column is left out if there is only one step.
+    """
+    rows = []
+    for outcome in context.file_outcomes:
+        attempts = str(outcome.n_attempts) if outcome.n_attempts else ""
+        if outcome.passed is False:
+            attempts += " (failed)"
+        rows.append(
+            [
+                outcome.path.name,
+                outcome.step_name,
+                ROLE_LABELS.get(outcome.role, outcome.role),
+                outcome.action,
+                _format_line_changes(diffs.get(outcome.path)),
+                attempts,
+            ]
+        )
+    descriptor_paths = [
+        entry.descriptor_path
+        for entry in context.new_files.values()
+        if entry.descriptor_path is not None
+    ]
+    if descriptor_paths:
+        rows.append(
+            [
+                descriptor_paths[0].name,
+                "",
+                ROLE_LABELS["DESCRIPTOR_FILE"],
+                "generated, not curated",
+                _format_line_changes(context.descriptor_diff),
+                "",
+            ]
+        )
+
+    header = ["File", "Step", "Role", "Action", "Changes", "LLM attempts"]
+    if len({row[1] for row in rows if row[1]}) <= 1:
+        # a single step does not need its own column
+        header.pop(1)
+        for row in rows:
+            row.pop(1)
+    lines = [
+        "### Files",
+        "| " + " | ".join(header) + " |",
+        "|" + " --- |" * len(header),
+    ]
+    for name, *cells in rows:
+        lines.append("| " + " | ".join([f"`{name}`", *cells]) + " |")
+    return "\n".join(lines)
+
+
+def _format_run_details() -> str:
+    """Format the LLM usage of the run, with a link to the GitHub Actions run."""
+    lines = [
+        "### Run details",
+        "",
+        f"- Total time: {_format_duration(time.monotonic() - RUN_STATS.start_time)}",
+        f"- LLM calls: {RUN_STATS.n_llm_calls}",
+        f"- Time spent on LLM requests: {_format_duration(RUN_STATS.llm_seconds)}",
+        f"- Retried API requests: {RUN_STATS.n_request_retries}",
+    ]
+    run_variables = ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID")
+    if all(os.getenv(name) for name in run_variables):
+        server_url, repository, run_id = (os.environ[name] for name in run_variables)
+        lines.append(
+            f"- [Workflow run]({server_url}/{repository}/actions/runs/{run_id})"
+        )
+    return "\n".join(lines)
+
+
 def _build_pr_description(context: Context, issues: Sequence[str]) -> str:
     """Build a Markdown PR description of the run.
 
     ``issues`` are the problems left in the curated config. The description stays
     under PR_DESCRIPTION_MAX_CHARS characters by cutting off long diffs.
     """
+    diffs = {}
+    for outcome in context.file_outcomes:
+        # removed files have no reference path
+        if outcome.reference_path is not None and outcome.path.exists():
+            diffs[outcome.path] = _file_diff(
+                outcome.path, outcome.reference_path, context
+            )
+
     sections = [
         f"## Add {context.pipeline_name} {context.pipeline_version}",
         (
             f"Config files for the {context.pipeline_type} pipeline "
             f"{context.pipeline_name} {context.pipeline_version}, curated by the LLM "
             f"`{context.llm_model}` using version {context.reference_version} as "
-            "the reference."
+            f"the reference, with up to {context.max_retries} retries per file."
         ),
+        _format_upstream_changes(context),
+        _format_files_table(context, diffs),
     ]
-
-    summary_lines = ["### Changes between versions"]
-    computed = context.diff_summary.computed_sections() if context.diff_summary else {}
-    for key, label in (("cli", "Command line"), ("output_files", "Output files")):
-        text = computed.get(key)
-        summary_lines.append(f"**{label}:** {text or '_not computed_'}")
-    sections.append("\n\n".join(summary_lines))
-
-    rows = [
-        "### Files",
-        "| File | Step | Role | Action | LLM attempts |",
-        "| --- | --- | --- | --- | --- |",
-    ]
-    for outcome in context.file_outcomes:
-        attempts = str(outcome.n_attempts) if outcome.n_attempts else ""
-        if outcome.passed is False:
-            attempts += " (failed)"
-        rows.append(
-            f"| `{outcome.path.name}` | {outcome.step_name} | {outcome.role} | "
-            f"{outcome.action} | {attempts} |"
-        )
-    sections.append("\n".join(rows))
 
     if issues:
         # paths relative to the output directory are shorter and runner-independent
@@ -1166,29 +1292,17 @@ def _build_pr_description(context: Context, issues: Sequence[str]) -> str:
     else:
         sections.append("### Validation\n\n:white_check_mark: All checks passed.")
 
-    sections.append(
-        "### Run details\n\n"
-        f"- LLM calls: {RUN_STATS.n_llm_calls}\n"
-        f"- Time spent on LLM requests: {_format_duration(RUN_STATS.llm_seconds)}\n"
-        f"- Retried API requests: {RUN_STATS.n_request_retries}"
-    )
-
-    diffs = []
-    for outcome in context.file_outcomes:
-        # removed files have no reference path
-        if outcome.reference_path is None or not outcome.path.exists():
-            continue
-        diff = _file_diff(outcome.path, outcome.reference_path, context)
-        if diff:
-            diffs.append((outcome.path.name, diff))
-    if diffs:
-        heading = f"### Changes from version {context.reference_version}"
+    run_details = _format_run_details()
+    changed = [(path.name, diff) for path, diff in diffs.items() if diff]
+    if changed:
+        heading = f"### Config file diffs against {context.reference_version}"
         # room left for the diff blocks, shared equally between them
-        overhead = len("\n\n".join([*sections, heading])) + 200 * len(diffs)
-        max_chars = max((PR_DESCRIPTION_MAX_CHARS - overhead) // len(diffs), 0)
-        blocks = [_format_diff_block(name, diff, max_chars) for name, diff in diffs]
-        # the diffs go before the run details
-        sections.insert(-1, "\n\n".join([heading, *blocks]))
+        overhead = len("\n\n".join([*sections, heading, run_details]))
+        overhead += 200 * len(changed)
+        max_chars = max((PR_DESCRIPTION_MAX_CHARS - overhead) // len(changed), 0)
+        blocks = [_format_diff_block(name, diff, max_chars) for name, diff in changed]
+        sections.append("\n\n".join([heading, *blocks]))
+    sections.append(run_details)
 
     return "\n\n".join(sections) + "\n"
 
@@ -1201,6 +1315,8 @@ def update_config_with_llm(
     max_retries: int = DEFAULT_N_MAX_RETRIES,
     substitutions_reference_path: str | Path | None = None,
     pr_description_path: str | Path | None = None,
+    github_repo: str | None = None,
+    version_source: str | None = None,
 ) -> None:
     """Write curated pipeline config files to ``output_dir`` using an LLM.
 
@@ -1209,7 +1325,9 @@ def update_config_with_llm(
     FileExistsError if ``output_dir`` already exists.
 
     If ``pr_description_path`` is given, a Markdown PR description is written there
-    once curation has started, even if it fails.
+    once curation has started, even if it fails. ``github_repo`` ("owner/name") adds
+    links to the pipeline's changes to the description, including its release
+    notes if ``version_source`` is "releases".
     """
     global RUN_STATS
     llm_config = _get_llm_config_from_env()
@@ -1236,6 +1354,9 @@ def update_config_with_llm(
     context.substitutions = _read_substitutions_reference(substitutions_reference_path)
     context.diff_summary = LazyDiffSummary(llm_config, context, max_retries)
     context.llm_model = llm_config.model
+    context.max_retries = max_retries
+    context.github_repo = github_repo
+    context.version_source = version_source
     try:
         _curate_config_file(llm_config, context, max_retries)
         starting_files = context.new_files
@@ -1322,6 +1443,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to write a Markdown PR description to.",
     )
     parser.add_argument(
+        "--github-repo",
+        help=(
+            "GitHub repository of the pipeline, e.g. nipreps/fmriprep. Used for "
+            "links in the PR description."
+        ),
+    )
+    parser.add_argument(
+        "--version-source",
+        choices=["releases", "tags"],
+        help=(
+            "Whether the pipeline's versions are GitHub releases or only tags. The "
+            "PR description links to the release notes only for releases."
+        ),
+    )
+    parser.add_argument(
         "--max-retries",
         type=_non_negative_int,
         default=DEFAULT_N_MAX_RETRIES,
@@ -1374,6 +1510,8 @@ def main() -> None:
         diff_path=args.diff_file,
         substitutions_reference_path=args.substitutions_reference,
         pr_description_path=args.pr_description_out,
+        github_repo=args.github_repo,
+        version_source=args.version_source,
     )
 
 
