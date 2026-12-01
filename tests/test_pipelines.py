@@ -128,6 +128,13 @@ def test_bind_paths_in_configs(fpath_config: Path):
     ), f"--bind arg found in {fpath_config}, should use BIND_ARGS instead"
 
 
+@pytest.mark.parametrize("fpath_hpc_config", DPATH_PIPELINES.glob("*/*-*/hpc.json"))
+def test_hpc_configs(fpath_hpc_config: Path):
+    hpc_config = json.loads(fpath_hpc_config.read_text())
+    assert hpc_config["ACCOUNT"] == "[[HPC_ACCOUNT_NAME]]", str(fpath_hpc_config)
+    assert hpc_config["PARTITION"] == "[[HPC_PARTITION_NAME]]", str(fpath_hpc_config)
+
+
 @pytest.mark.parametrize(
     "fpath_config", DPATH_PIPELINES.glob("bidsification/*-*/config.json")
 )
