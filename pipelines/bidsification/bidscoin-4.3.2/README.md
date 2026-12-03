@@ -8,6 +8,7 @@ Nipoppy configuration files for the `bidscoin` 4.3.2 bidsification pipeline.
 - **Issue with the pipeline itself**: report it to the upstream [bidscoin project](https://github.com/Donders-Institute/bidscoin/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/Donders-Institute/bidscoin/releases).
 
 ### v6

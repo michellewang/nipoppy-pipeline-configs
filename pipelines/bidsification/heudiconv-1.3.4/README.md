@@ -8,6 +8,7 @@ Nipoppy configuration files for the `heudiconv` 1.3.4 bidsification pipeline.
 - **Issue with the pipeline itself**: report it to the upstream [heudiconv project](https://github.com/nipy/heudiconv/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/nipy/heudiconv/releases).
 
 ### v4

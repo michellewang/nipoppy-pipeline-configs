@@ -43,3 +43,10 @@ repos:
     rev: v1.32.0
     hooks:
     -   id: zizmor
+-   repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.50.0
+    hooks:
+    -   id: markdownlint
+        args: [--fix]
+        # A pull request template starts with its content, not a heading.
+        exclude: ^\.github/pull_request_template\.md$

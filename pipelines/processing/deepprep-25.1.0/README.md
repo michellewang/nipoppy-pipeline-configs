@@ -10,6 +10,7 @@ Deep learning-based neuroimaging preprocessing pipeline for structural and funct
 - **Issue with the pipeline itself**: report it to the upstream [DeepPrep project](https://github.com/pBFSLab/DeepPrep/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/pBFSLab/DeepPrep/releases).
 
 ### v2

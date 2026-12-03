@@ -10,6 +10,7 @@ Estimate freewater corrected (fwDTI) and regular diffusion models with common pa
 - **Issue with the pipeline itself**: report it to the upstream [nipoppy-dmri-freewater project](https://github.com/neurodatascience/nipoppy-dmri-freewater/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream repository](https://github.com/neurodatascience/nipoppy-dmri-freewater).
 
 ### v2

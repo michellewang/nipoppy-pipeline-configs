@@ -9,6 +9,7 @@ FreeSurfer aseg/aparc stats (and QC metrics) extractor.
 - **Issue with configuration files or the pipeline itself**: open an issue in [nipoppy-pipeline-configs](https://github.com/neurodatascience/nipoppy-pipeline-configs/issues) and mention `fs_stats 0.3.0`.
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle.
 
 ### v2

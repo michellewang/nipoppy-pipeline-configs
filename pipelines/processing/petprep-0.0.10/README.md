@@ -10,6 +10,7 @@ PETPrep: PET PREProcessing workflows.
 - **Issue with the pipeline itself**: report it to the upstream [PETPrep project](https://github.com/nipreps/petprep/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/nipreps/petprep/releases).
 
 ### v2

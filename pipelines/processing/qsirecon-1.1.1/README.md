@@ -8,6 +8,7 @@ Nipoppy configuration files for the `qsirecon` 1.1.1 processing pipeline.
 - **Issue with the pipeline itself**: report it to the upstream [qsirecon project](https://github.com/PennLINC/qsirecon/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/PennLINC/qsirecon/releases).
 
 ### v6

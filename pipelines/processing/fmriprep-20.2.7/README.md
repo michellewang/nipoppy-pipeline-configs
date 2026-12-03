@@ -8,6 +8,7 @@ Nipoppy configuration files for the `fmriprep` 20.2.7 processing pipeline.
 - **Issue with the pipeline itself**: report it to the upstream [fMRIPrep project](https://github.com/nipreps/fmriprep/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/nipreps/fmriprep/releases).
 
 ### v6

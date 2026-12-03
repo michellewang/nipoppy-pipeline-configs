@@ -9,6 +9,7 @@ Functional connectivity (FC) extractor.
 - **Issue with configuration files or the pipeline itself**: open an issue in [nipoppy-pipeline-configs](https://github.com/neurodatascience/nipoppy-pipeline-configs/issues) and mention `static_FC 0.1.0`.
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle.
 
 ### v7

@@ -8,6 +8,7 @@ Nipoppy configuration files for the `dcm2bids` 3.1.0 bidsification pipeline.
 - **Issue with the pipeline itself**: report it to the upstream [dcm2bids project](https://github.com/unfmontreal/Dcm2Bids/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/unfmontreal/Dcm2Bids/releases).
 
 ### v6

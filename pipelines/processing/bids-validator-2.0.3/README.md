@@ -8,6 +8,7 @@ Nipoppy configuration files for the `bids-validator` 2.0.3 processing pipeline.
 - **Issue with the pipeline itself**: report it to the upstream [bids-validator project](https://github.com/bids-standard/bids-validator/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/bids-standard/bids-validator/releases).
 
 ### v6

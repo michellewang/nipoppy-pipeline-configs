@@ -10,6 +10,7 @@ FreeSurfer version associated with fMRIPrep version 23.0.0 and later.
 - **Issue with the pipeline itself**: report it to the upstream [FreeSurfer project](https://github.com/freesurfer/freesurfer/issues).
 
 ## Changelog
+
 This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/freesurfer/freesurfer/releases).
 
 ### v5
