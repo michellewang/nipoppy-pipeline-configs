@@ -19,7 +19,7 @@ permissions: {}
 jobs:
   validate:
     if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
-    uses: nipoppy/pipeline-tools/.github/workflows/validate.yml@v0.2.1
+    uses: nipoppy/pipeline-tools/.github/workflows/validate.yml@v0.2.2
     permissions:
       contents: read
       pull-requests: write

@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   e2e:
     if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
-    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.2.1
+    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.2.2
     permissions:
       contents: read
     with:
