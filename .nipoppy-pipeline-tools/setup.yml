@@ -1,0 +1,68 @@
+# Inputs for nipoppy-pipeline-tools: where the pipelines are, the values of
+# their [[VARIABLES]], and the test data for the end-to-end tier. Paths are as
+# seen on the end-to-end VM; the simulation tier only puts them in command lines.
+pipeline_globs:
+  - pipelines/*/*
+# Zenodo communities that every new record is asked to join, by id: the "id" in
+# https://zenodo.org/api/communities/<name>. A pipeline can add its own under
+# its entry below, e.g. the Nipoppy community:
+#   communities:
+#     - 1c136bd0-655e-495f-8460-884751d4fdf4  # nipoppy
+communities:
+  - ce6912a7-1d00-4597-9352-d1e491472246  # neurodatascience
+pipelines:
+  dcm2bids:
+    variables:
+      DCM2BIDS_CONFIG_FILE: /opt/pipeline-tools/data/dcm2bids_config.json
+  heudiconv:
+    variables:
+      HEUDICONV_HEURISTIC_FILE: /opt/pipeline-tools/data/heuristic.py
+  fmriprep:
+    variables:
+      FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+      TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+    e2e:
+      data:
+        type: openneuro
+        dataset_id: ds000114
+        dataset_version: 1.0.2
+      participant_id: "01"
+      session_id: test
+      invocation_overrides:
+        default:
+          sloppy: true
+  fs_stats:
+    variables:
+      FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+  mriqc:
+    variables:
+      TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+    e2e:
+      data:
+        type: openneuro
+        dataset_id: ds000114
+        dataset_version: 1.0.2
+      participant_id: "01"
+      session_id: test
+  qsiprep:
+    variables:
+      FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+      TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+  qsirecon:
+    variables:
+      FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+      TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+      QSIPREP_VERSION: 1.0.2
+      FREESURFER_VERSION: 7.3.2
+  deepprep:
+    variables:
+      FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+  petprep:
+    variables:
+      FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+      TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+  xcp_d:
+    variables:
+      FMRIPREP_VERSION: 25.2.5
+      FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+      TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow

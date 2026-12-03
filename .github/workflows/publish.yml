@@ -1,0 +1,41 @@
+# Publish new Zenodo versions of any changed pipeline upon a merge to main.
+# Can also be triggered manually to publish a single pipeline.
+#
+# Only pipelines listed in zenodo_ids.json are published. A pipeline without a
+# Zenodo record yet is skipped and named in the job summary: it needs to be
+# published manually first with `nipoppy pipeline upload`. Once the pull workflow
+# has added it to zenodo_ids.json, later changes will be published automatically.
+# The upload waits for approval in the zenodo-publish environment, which holds
+# the Zenodo token in the secret ZENODO_TOKEN.
+name: Publish to Zenodo
+
+on:
+  push:
+    branches: [main]
+    paths: ["pipelines/**"]
+  workflow_dispatch:
+    inputs:
+      pipeline:
+        description: Pipeline directory, e.g. pipelines/processing/petprep-0.0.10.
+        type: string
+        required: true
+      zenodo-id:
+        description: Concept id of its Zenodo record, from zenodo_ids.json.
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
+    uses: nipoppy/pipeline-tools/.github/workflows/publish.yml@v0.2.1
+    permissions:
+      contents: read
+    with:
+      environment: zenodo-publish
+      # Set only when run by hand; on push, every changed pipeline is published.
+      pipeline: ${{ inputs.pipeline }}
+      zenodo-id: ${{ inputs.zenodo-id }}
+    secrets:
+      zenodo-token: ${{ secrets.ZENODO_TOKEN }}

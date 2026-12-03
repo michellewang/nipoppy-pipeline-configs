@@ -1,3 +1,4 @@
 nipoppy
 pytest
 pytest_mock
+pyyaml

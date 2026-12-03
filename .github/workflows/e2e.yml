@@ -1,0 +1,21 @@
+# Run pipelines on test data on the end-to-end runner VM. Started by hand.
+name: End-to-end
+
+on:
+  workflow_dispatch:
+    inputs:
+      pipelines:
+        description: Pipeline directories, separated by spaces, e.g. pipelines/processing/mriqc-24.0.2.
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  e2e:
+    if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
+    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.2.1
+    permissions:
+      contents: read
+    with:
+      pipelines: ${{ inputs.pipelines }}
