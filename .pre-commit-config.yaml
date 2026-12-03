@@ -33,5 +33,5 @@ repos:
     rev: v2.4.3
     hooks:
     -   id: codespell
-        args: ["--skip=.git,.github,**/qsirecon-1.1.0/descriptor.json"]
+        args: ["--skip=.git,.github"]
         additional_dependencies: [tomli]
