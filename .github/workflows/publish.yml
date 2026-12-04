@@ -29,7 +29,7 @@ permissions: {}
 jobs:
   publish:
     if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
-    uses: nipoppy/pipeline-tools/.github/workflows/publish.yml@v0.2.2
+    uses: nipoppy/pipeline-tools/.github/workflows/publish.yml@v0.3.0
     permissions:
       contents: read
     with:
@@ -37,5 +37,8 @@ jobs:
       # Set only when run by hand; on push, every changed pipeline is published.
       pipeline: ${{ inputs.pipeline }}
       zenodo-id: ${{ inputs.zenodo-id }}
+      # GitHub App that will open the PR for updating zenodo_ids.json
+      app-client-id: ${{ vars.NEURODATASCIENCE_BOT_CLIENT_ID }}
     secrets:
       zenodo-token: ${{ secrets.ZENODO_TOKEN }}
+      app-private-key: ${{ secrets.NEURODATASCIENCE_BOT_PRIVATE_KEY }}
