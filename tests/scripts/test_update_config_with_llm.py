@@ -2189,7 +2189,13 @@ def test_pr_description_cuts_off_long_diffs(tmp_path: Path, monkeypatch):
     assert "... (diff cut off, too long)" in description
 
 
+RUN_VARIABLES = ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID")
+
+
 def test_pr_description_run_details(tmp_path: Path, monkeypatch):
+    # GitHub Actions sets these, which adds a link to the run.
+    for name in RUN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
     config_dir = _make_processing_pipeline_with_reference(tmp_path)
     context = _build_context(
         config_dir, reference_dir=config_dir.with_name("fmriprep-25.2.4")
@@ -2208,6 +2214,21 @@ def test_pr_description_run_details(tmp_path: Path, monkeypatch):
     assert "#### Command line\n\n_not computed_" in description
     assert "- Total time: " in description
     assert "Workflow run" not in description
+
+
+def test_pr_description_run_link(tmp_path: Path, monkeypatch):
+    for name, value in zip(RUN_VARIABLES, ("https://github.com", "org/repo", "42")):
+        monkeypatch.setenv(name, value)
+    config_dir = _make_processing_pipeline_with_reference(tmp_path)
+    context = _build_context(
+        config_dir, reference_dir=config_dir.with_name("fmriprep-25.2.4")
+    )
+
+    description = MODULE._build_pr_description(context, [])
+
+    assert (
+        "- [Workflow run](https://github.com/org/repo/actions/runs/42)" in description
+    )
 
 
 def test_pr_description_links(tmp_path: Path, monkeypatch):
