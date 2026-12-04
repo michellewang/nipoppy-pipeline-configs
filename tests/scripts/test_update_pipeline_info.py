@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-DPATH_ROOT = Path(__file__).resolve().parents[1]
+DPATH_ROOT = Path(__file__).resolve().parents[2]
 
 PIPELINE_INFO = """\
 pipelines:

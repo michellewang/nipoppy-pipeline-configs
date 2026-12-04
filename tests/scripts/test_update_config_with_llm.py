@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-DPATH_ROOT = Path(__file__).resolve().parents[1]
+DPATH_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load_update_config_module():

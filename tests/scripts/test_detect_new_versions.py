@@ -8,7 +8,7 @@ import pytest
 import yaml
 from packaging.version import Version
 
-DPATH_ROOT = Path(__file__).resolve().parents[1]
+DPATH_ROOT = Path(__file__).resolve().parents[2]
 
 AVAILABLE_VERSIONS = ["20.2.7", "23.1.3", "24.1.1", "25.2.4"]
 

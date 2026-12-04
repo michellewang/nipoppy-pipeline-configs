@@ -21,7 +21,8 @@ pip install "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-to
 nipoppy-pipeline-tools check pipelines/processing/mriqc-24.0.2
 ```
 
-`tests/` holds the checks that nipoppy-pipeline-tools doesn't do: running each processing pipeline's tracker.
+`tests/pipelines/` holds the checks that nipoppy-pipeline-tools doesn't do: running each processing pipeline's tracker.
+`tests/scripts/` tests the scripts that add new pipeline versions.
 
 ## Publishing
 
