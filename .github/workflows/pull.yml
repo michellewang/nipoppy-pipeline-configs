@@ -1,0 +1,27 @@
+# Bring zenodo_ids.json and the pipelines up to date with Zenodo, through the
+# mirror, in a pull request that merges itself once the checks pass.
+#
+# Commits and opens the pull request as the lab's GitHub App: its client ID is
+# the variable NEURODATASCIENCE_BOT_CLIENT_ID and its private key the secret
+# NEURODATASCIENCE_BOT_PRIVATE_KEY. Also needs "Allow auto-merge" in the repo
+# settings and required checks on main.
+name: Pull from the mirror
+
+on:
+  schedule:
+    # Daily at 10:17 UTC
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  pull:
+    if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
+    uses: nipoppy/pipeline-tools/.github/workflows/pull.yml@v0.3.0
+    permissions:
+      contents: read
+    with:
+      app-client-id: ${{ vars.NEURODATASCIENCE_BOT_CLIENT_ID }}
+    secrets:
+      app-private-key: ${{ secrets.NEURODATASCIENCE_BOT_PRIVATE_KEY }}

@@ -1,0 +1,6 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # Bumped by Dependabot
+        "nipoppy/*": ref-pin

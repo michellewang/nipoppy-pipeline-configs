@@ -1,0 +1,15 @@
+# Policy for nipoppy-pipeline-tools checks.
+# WARNING: Changing this file can weaken safety.
+registry_allowlist:  # image repository prefixes; nipreps/fmriprep is docker.io/nipreps/fmriprep
+  - docker.io/bcmcpher/
+  - docker.io/denoland/
+  - docker.io/freesurfer/
+  - docker.io/nipreps/
+  - docker.io/nipy/
+  - docker.io/pbfslab/
+  - docker.io/pennbbl/
+  - docker.io/pennlinc/
+  - docker.io/unfmontreal/
+script_pipelines:
+  - fs_stats
+  - static_FC

@@ -1,0 +1,38 @@
+# mriqc 23.1.0
+
+Nipoppy configuration files for the `mriqc` 23.1.0 processing pipeline.
+
+## How to report issues/bugs
+
+- **Issue with configuration files**: open an issue in [nipoppy-pipeline-configs](https://github.com/neurodatascience/nipoppy-pipeline-configs/issues) and mention `mriqc 23.1.0`.
+- **Issue with the pipeline itself**: report it to the upstream [MRIQC project](https://github.com/nipreps/mriqc/issues).
+
+## Changelog
+
+This changelog only covers changes to the configuration files in this bundle. For changes to the pipeline software, see the [upstream release notes](https://github.com/nipreps/mriqc/releases).
+
+### v6
+
+- Add README file ([#73](https://github.com/neurodatascience/nipoppy-pipeline-configs/pull/73)).
+
+### [v5](https://doi.org/10.5281/zenodo.24729438)
+
+- Remove default values from all descriptors ([#59](https://github.com/neurodatascience/nipoppy-pipeline-configs/pull/59)).
+
+### [v4](https://doi.org/10.5281/zenodo.21929410)
+
+- Add/update `SCHEMA_VERSION` field ([#57](https://github.com/neurodatascience/nipoppy-pipeline-configs/pull/57)).
+- Use `"BIND_PATHS"` instead of `--bind` in `"ARGS"` ([#41](https://github.com/neurodatascience/nipoppy-pipeline-configs/pull/41)).
+
+### [v3](https://doi.org/10.5281/zenodo.16876793)
+
+- Drop Nipoppy-specific placeholders in Boutiques descriptors ([#21](https://github.com/neurodatascience/nipoppy-pipeline-configs/pull/21)).
+
+### [v2](https://doi.org/10.5281/zenodo.15427844)
+
+- Rename `tracker_config.json` -> `tracker.json` ([#13](https://github.com/neurodatascience/nipoppy-pipeline-configs/pull/13)).
+- Add HPC config files ([#10](https://github.com/neurodatascience/nipoppy-pipeline-configs/pull/10)).
+
+### [v1](https://doi.org/10.5281/zenodo.15306683)
+
+- Initial configuration added ([e81fa4da](https://github.com/neurodatascience/nipoppy-pipeline-configs/commit/e81fa4da)).

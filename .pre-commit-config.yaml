@@ -15,23 +15,38 @@ repos:
         args: [--autofix, --indent, "4", --no-sort-keys]
     -   id: trailing-whitespace
 -   repo: https://github.com/pycqa/isort
-    rev: 8.0.1
+    rev: 9.0.2
     hooks:
     -   id: isort
         args: [--profile, black]
 -   repo: https://github.com/psf/black-pre-commit-mirror
-    rev: 26.3.1
+    rev: 26.10.0
     hooks:
     -   id: black
 -   repo: https://github.com/pyCQA/flake8
-    rev: 7.3.0
+    rev: 7.4.1
     hooks:
     -   id: flake8
         args: [--verbose, --config, .flake8]
         additional_dependencies: [flake8-docstrings]
 -   repo: https://github.com/codespell-project/codespell
-    rev: v2.4.2
+    rev: v2.4.3
     hooks:
     -   id: codespell
-        args: ["--skip=.git,.github,**/qsirecon-1.1.0/descriptor.json"]
+        args: ["--skip=.git,.github"]
         additional_dependencies: [tomli]
+-   repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+    -   id: actionlint
+-   repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.32.0
+    hooks:
+    -   id: zizmor
+-   repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.50.0
+    hooks:
+    -   id: markdownlint
+        args: [--fix]
+        # A pull request template starts with its content, not a heading.
+        exclude: ^\.github/pull_request_template\.md$
