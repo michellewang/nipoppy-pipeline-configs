@@ -18,6 +18,8 @@ env:
   PIPELINES_DIRNAME: pipelines
   # versions with an open pull request from this branch prefix are skipped
   PR_BRANCH_PREFIX: bot/draft-
+  # newest Python to install pipelines with
+  MAX_PYTHON_VERSION: "3.14"
 
 jobs:
   detect-new-versions:
@@ -54,6 +56,7 @@ jobs:
     permissions:
       contents: read
     strategy:
+      fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.detect-new-versions.outputs.matrix) }}
     env:
@@ -79,11 +82,24 @@ jobs:
           ref: ${{ matrix.version }}
           path: ${{ env.PIPELINE_REPO_DIR }}
           fetch-depth: 0 # tags of both versions are needed for the source code diff
-      - name: Get Python version
+      # create-pull-request pushes with its own token
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          path: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}
+          persist-credentials: false
+      # to run the next step
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.MAX_PYTHON_VERSION }}
+      - name: Choose the Python version
         id: get-python-version
-        run: | # TODO some error handling if pyproject.toml is missing
-          python_version=$(cd "$PIPELINE_REPO_DIR" && python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['requires-python'])")
-          echo "python_version=$python_version" >> "$GITHUB_OUTPUT"
+        run: |
+          python -m pip install --quiet packaging
+          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/choose_python_version.py" \
+            "$PIPELINE_REPO_DIR" \
+            --max-version "$MAX_PYTHON_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ steps.get-python-version.outputs.python_version }}
@@ -99,12 +115,6 @@ jobs:
           open-pr: false
           exclude-version: false
           updates-str: '{"tool-version": "${{ matrix.version }}", "container-image.image": "${{ matrix.docker-image }}:${{ matrix.version }}", "container-image.type": "docker"}'
-      # create-pull-request pushes with its own token
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: ${{ github.repository }}
-          path: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}
-          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: 3.14 # latest Nipoppy
