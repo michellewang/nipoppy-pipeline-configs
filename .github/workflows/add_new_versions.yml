@@ -91,6 +91,13 @@ jobs:
           pip install nipoppy@git+https://github.com/michellewang/nipoppy.git@bosh_cli_only
           pip install boutiques@git+https://github.com/childmindresearch/boutiques_next.git
           pip install json5 pyyaml
+      # In its own venv, because it requires a released Nipoppy and the step above
+      # installs a development branch.
+      - name: Install nipoppy-pipeline-tools
+        run: |
+          python -m venv "$RUNNER_TEMP/pipeline-tools"
+          "$RUNNER_TEMP/pipeline-tools/bin/pip" install \
+            "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-tools@v0.1.0"
       - name: Generate starting config files
         run: |
           nipoppy pipeline create \
@@ -123,7 +130,8 @@ jobs:
             --diff-file ${{ env.DIFF_FILENAME }} \
             --pr-description-out ${{ env.PR_DESCRIPTION_FILENAME }} \
             --github-repo ${{ matrix.github-repo }} \
-            --version-source ${{ matrix.version-source }}
+            --version-source ${{ matrix.version-source }} \
+            --pipeline-tools "$RUNNER_TEMP/pipeline-tools/bin/nipoppy-pipeline-tools"
       # the next steps also run if curation failed, so the files can be fixed by hand
       # the PR description only exists if curation started
       - name: Add PR description to job summary

@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -21,11 +22,8 @@ from typing import Any
 
 import json5
 from nipoppy.config.pipeline import BasePipelineConfig
-from nipoppy.config.schema import ensure_schema_version_exists
-from nipoppy.config.tracker import TrackerConfig
-from nipoppy.env import ConfigType
 from nipoppy.layout import DatasetLayout
-from nipoppy.pipeline_validation import PIPELINE_TYPE_TO_CLASS, check_pipeline_bundle
+from nipoppy.pipeline_validation import PIPELINE_TYPE_TO_CLASS
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +76,18 @@ TRACKER_PLACEHOLDER_MARKER = "_example.txt"
 
 # GitHub limit
 PR_DESCRIPTION_MAX_CHARS = 65536
+
+# nipoppy-pipeline-tools checks of the curated config. It reads its settings from
+# .nipoppy-pipeline-tools/ in the repo root.
+PIPELINE_TOOLS_COMMAND = "nipoppy-pipeline-tools"
+PIPELINE_TOOLS_TIERS = "static,simulation"
+# shown in the PR description instead of as a warning
+PIPELINE_TOOLS_COMMAND_DIFF_CHECK = "simulation/command-diff"
+# lines of the command's error output kept when it can't run the checks
+PIPELINE_TOOLS_ERROR_LINES = 20
+
+# step files that the LLM curates, so it can fix what nipoppy-pipeline-tools reports
+CURATED_STEP_FILE_KEYS = ("INVOCATION_FILE", "TRACKER_CONFIG_FILE")
 
 # file roles as shown in the PR description
 ROLE_LABELS = {
@@ -180,7 +190,6 @@ class FileEntry:
     role: str
     path: Path
     step_name: str
-    # descriptor of the step, used to validate invocation files
     descriptor_path: Path | None = None
 
 
@@ -209,6 +218,32 @@ class RunStats:
 
 
 RUN_STATS = RunStats()
+
+
+@dataclass(frozen=True)
+class ToolFinding:
+    """A finding of nipoppy-pipeline-tools.
+
+    ``file`` is relative to the pipeline directory, or None if the finding is
+    about the whole pipeline.
+    """
+
+    check_id: str
+    message: str
+    file: str | None = None
+
+
+@dataclass
+class PipelineToolsResult:
+    """Findings of nipoppy-pipeline-tools for the curated config.
+
+    ``errors`` block the PR. ``command_diff`` maps step names to the changes in
+    the rendered command line against the reference version.
+    """
+
+    errors: list[ToolFinding] = field(default_factory=list)
+    warnings: list[ToolFinding] = field(default_factory=list)
+    command_diff: dict[str, str] = field(default_factory=dict)
 
 
 class LazyDiffSummary:
@@ -286,6 +321,8 @@ class Context:
     # "releases" if the pipeline publishes GitHub releases, "tags" if only tags
     version_source: str | None = None
     file_outcomes: list[FileOutcome] = field(default_factory=list)
+    pipeline_tools_command: str = PIPELINE_TOOLS_COMMAND
+    pipeline_tools: PipelineToolsResult | None = None
 
 
 def _get_llm_config_from_env() -> LLMConfig:
@@ -635,22 +672,18 @@ def _summarize_section(
 
 
 def _validate_file(entry: FileEntry) -> list[str]:
-    """Check a single curated file and return a list of issues.
+    """Check that a single curated file is JSON5 without leftover placeholders.
 
-    Invocation files are checked against the step's descriptor, and tracker config
-    files against the Nipoppy tracker schema.
+    Returns a list of issues. nipoppy-pipeline-tools checks the contents once
+    every file is curated.
     """
     issues = []
     content = entry.path.read_text()
     try:
-        data = json5.loads(content)
+        json5.loads(content)
     except ValueError as exception:
         issues.append(f"File is not valid JSON: {entry.path} ({exception})")
         return issues
-    if entry.role == "INVOCATION_FILE" and entry.descriptor_path is not None:
-        issues.extend(_check_invocation(data, entry))
-    elif entry.role == "TRACKER_CONFIG_FILE":
-        issues.extend(_check_tracker_config(data, entry))
     if entry.role == "INVOCATION_FILE" and INVOCATION_PLACEHOLDER_PATTERN.search(
         content
     ):
@@ -660,44 +693,6 @@ def _validate_file(entry: FileEntry) -> list[str]:
             f"Tracker config file contains unfilled example placeholders: {entry.path}"
         )
     return issues
-
-
-def _check_invocation(invocation: dict[str, Any], entry: FileEntry) -> list[str]:
-    """Check ``invocation`` against the descriptor of ``entry`` with Boutiques.
-
-    Returns a list of issues.
-    """
-    # bosh cannot read JSON5, so the invocation is passed as a JSON string
-    process = subprocess.run(
-        [
-            "bosh",
-            "invocation",
-            "--invocation",
-            json.dumps(invocation),
-            str(entry.descriptor_path),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if process.returncode == 0:
-        return []
-    output = "\n".join(text for text in (process.stdout, process.stderr) if text)
-    return [f"Invocation file {entry.path} is invalid:\n{output.strip()}"]
-
-
-def _check_tracker_config(
-    tracker_config: dict[str, Any], entry: FileEntry
-) -> list[str]:
-    """Check ``tracker_config`` against the Nipoppy tracker schema.
-
-    Returns a list of issues.
-    """
-    try:
-        TrackerConfig(**tracker_config)
-        ensure_schema_version_exists(entry.path, ConfigType.TRACKER, strict=True)
-    except Exception as exception:
-        return [f"Tracker config file {entry.path} is invalid:\n{exception}"]
-    return []
 
 
 def _format_diff_summary(
@@ -1139,16 +1134,147 @@ def _remove_unused_files(
 
 
 def _validate_output(context: Context) -> list[str]:
-    """Validate the curated config directory and return a list of issues."""
-    issues = []
-    try:
-        check_pipeline_bundle(context.new_config_dir, strict=True)
-    except Exception as exception:
-        issues.append(str(exception))
-    issues.extend(_validate_config_file(context))
+    """Validate the curated config directory and return a list of issues.
+
+    The errors of the last nipoppy-pipeline-tools run, if any, are included.
+    """
+    issues = _validate_config_file(context)
     for entry in context.new_files.values():
         issues.extend(_validate_file(entry))
+    if context.pipeline_tools is not None:
+        issues.extend(_format_finding(f) for f in context.pipeline_tools.errors)
     return issues
+
+
+def _pipeline_tools_executable() -> str:
+    """Return the nipoppy-pipeline-tools command next to the Python interpreter.
+
+    Otherwise returns the command name, to be found on PATH.
+    """
+    candidate = Path(sys.executable).parent / PIPELINE_TOOLS_COMMAND
+    return str(candidate) if candidate.exists() else PIPELINE_TOOLS_COMMAND
+
+
+def _run_pipeline_tools(context: Context) -> PipelineToolsResult:
+    """Check the curated config with ``nipoppy-pipeline-tools check``.
+
+    Its blocking findings are errors and its other warnings are warnings. If the
+    command can't run the checks, the result has one error with its output.
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        report_path = Path(tmp_dir) / "report.json"
+        process = subprocess.run(
+            [
+                context.pipeline_tools_command,
+                "check",
+                str(context.new_config_dir),
+                "--tiers",
+                PIPELINE_TOOLS_TIERS,
+                "--repo-root",
+                str(REPO_ROOT),
+                "--reference",
+                str(context.reference_config_dir),
+                "--report",
+                str(report_path),
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        # exit code 1 means that checks failed, which the report lists
+        if process.returncode not in (0, 1) or not report_path.is_file():
+            output = (process.stdout + process.stderr).strip().splitlines()
+            tail = "\n".join(output[-PIPELINE_TOOLS_ERROR_LINES:]) or "no output"
+            message = (
+                f"{PIPELINE_TOOLS_COMMAND} couldn't run the checks "
+                f"(exit code {process.returncode}):\n{tail}"
+            )
+            return PipelineToolsResult(errors=[ToolFinding("setup", message)])
+        report = json.loads(report_path.read_text())
+    result = PipelineToolsResult()
+    for pipeline in report["pipelines"]:
+        for tier in pipeline["tiers"].values():
+            for finding in tier["findings"]:
+                tool_finding = ToolFinding(
+                    finding["check_id"], finding["message"], finding.get("file")
+                )
+                if finding["blocking"]:
+                    result.errors.append(tool_finding)
+                elif (
+                    finding["severity"] == "warning"
+                    and finding["check_id"] != PIPELINE_TOOLS_COMMAND_DIFF_CHECK
+                ):
+                    result.warnings.append(tool_finding)
+            result.command_diff.update(tier["extras"].get("command_diff", {}))
+    return result
+
+
+def _format_finding(finding: ToolFinding) -> str:
+    """Format ``finding`` as one issue, with the file it is about, if any."""
+    where = f" in {finding.file}" if finding.file else ""
+    return f"{finding.check_id}{where}: {finding.message}"
+
+
+def _files_with_errors(
+    context: Context, result: PipelineToolsResult
+) -> dict[str, list[str]]:
+    """Return the curated step files that ``result`` has errors for.
+
+    Maps keys of ``context.new_files`` to the formatted errors of that file.
+    """
+    keys_by_name = {
+        entry.path.name: key
+        for key, entry in context.new_files.items()
+        if entry.role in CURATED_STEP_FILE_KEYS
+    }
+    files: dict[str, list[str]] = {}
+    for finding in result.errors:
+        key = keys_by_name.get(finding.file or "")
+        if key is not None:
+            files.setdefault(key, []).append(_format_finding(finding))
+    return files
+
+
+def _check_and_fix_with_pipeline_tools(
+    llm_config: LLMConfig, context: Context, max_retries: int
+) -> None:
+    """Check the curated config with nipoppy-pipeline-tools and fix what it reports.
+
+    Each round asks the LLM once for every curated step file that has errors,
+    with the errors as feedback, then checks again. Stops when no curated file
+    has errors or after ``max_retries`` rounds. The last result is stored in
+    ``context.pipeline_tools``.
+    """
+    outcomes = {outcome.path: outcome for outcome in context.file_outcomes}
+    with _log_group(f"{PIPELINE_TOOLS_COMMAND} checks"):
+        logger.info(f"Checking the curated config with {PIPELINE_TOOLS_COMMAND}.")
+        result = _run_pipeline_tools(context)
+        for i_round in range(max_retries):
+            files = _files_with_errors(context, result)
+            if not files:
+                break
+            for key, issues in files.items():
+                entry = context.new_files[key]
+                logger.warning(
+                    f"{entry.path.name} has issues (check {i_round + 1}):\n"
+                    f"{_format_issues(issues)}"
+                )
+                prompt = _build_retry_prompt(
+                    _build_curation_prompt(context, entry),
+                    entry.path.read_text(),
+                    issues,
+                )
+                entry.path.write_text(_call_llm(llm_config, SYSTEM_PROMPT, prompt))
+                if entry.path in outcomes:
+                    outcomes[entry.path].n_attempts += 1
+            result = _run_pipeline_tools(context)
+    still_failing = {
+        context.new_files[key].path for key in _files_with_errors(context, result)
+    }
+    for path, outcome in outcomes.items():
+        if outcome.passed and path in still_failing:
+            outcome.passed = False
+    context.pipeline_tools = result
 
 
 def _format_duration(seconds: float) -> str:
@@ -1305,6 +1431,31 @@ def _format_run_details() -> str:
     return "\n".join(lines)
 
 
+def _format_pipeline_tools(context: Context) -> str | None:
+    """Format the warnings and command-line changes found by nipoppy-pipeline-tools.
+
+    Returns None if it didn't run or found neither.
+    """
+    result = context.pipeline_tools
+    if result is None or not (result.warnings or result.command_diff):
+        return None
+    parts = [f"### {PIPELINE_TOOLS_COMMAND}"]
+    if result.warnings:
+        parts.append(
+            "Warnings:\n\n"
+            + "\n".join(f"- {_format_finding(f)}" for f in result.warnings)
+        )
+    if result.command_diff:
+        diff_lines = []
+        for step, diff in result.command_diff.items():
+            diff_lines += [f"# {step}", diff]
+        parts.append(
+            f"Rendered command line compared with {context.reference_version}:\n\n"
+            "```diff\n" + "\n".join(diff_lines) + "\n```"
+        )
+    return "\n\n".join(parts)
+
+
 def _build_pr_description(context: Context, issues: Sequence[str]) -> str:
     """Build a Markdown PR description of the run.
 
@@ -1346,6 +1497,9 @@ def _build_pr_description(context: Context, issues: Sequence[str]) -> str:
         )
     else:
         sections.append("### Validation\n\n:white_check_mark: All checks passed.")
+    pipeline_tools_section = _format_pipeline_tools(context)
+    if pipeline_tools_section is not None:
+        sections.append(pipeline_tools_section)
 
     run_details = _format_run_details()
     changed = [(path.name, diff) for path, diff in diffs.items() if diff]
@@ -1401,6 +1555,7 @@ def update_config_with_llm(
     pr_description_path: str | Path | None = None,
     github_repo: str | None = None,
     version_source: str | None = None,
+    pipeline_tools_command: str | None = None,
 ) -> None:
     """Write curated pipeline config files to ``output_dir`` using an LLM.
 
@@ -1411,7 +1566,9 @@ def update_config_with_llm(
     If ``pr_description_path`` is given, a Markdown PR description is written there
     once curation has started, even if it fails. ``github_repo`` ("owner/name") adds
     links to the pipeline's changes to the description, including its release
-    notes if ``version_source`` is "releases".
+    notes if ``version_source`` is "releases". ``pipeline_tools_command`` is the
+    nipoppy-pipeline-tools command that checks the curated config; by default
+    the one next to the Python interpreter, else on PATH.
     """
     global RUN_STATS
     llm_config = _get_llm_config_from_env()
@@ -1441,6 +1598,9 @@ def update_config_with_llm(
     context.max_retries = max_retries
     context.github_repo = github_repo
     context.version_source = version_source
+    context.pipeline_tools_command = (
+        pipeline_tools_command or _pipeline_tools_executable()
+    )
     try:
         _curate_config_file(llm_config, context, max_retries)
         starting_files = context.new_files
@@ -1455,6 +1615,7 @@ def update_config_with_llm(
                 )
             )
         _curate_config_files(llm_config, context, max_retries)
+        _check_and_fix_with_pipeline_tools(llm_config, context, max_retries)
         logger.info("Validating the curated config.")
         issues = _validate_output(context)
     except Exception as error:
@@ -1579,6 +1740,13 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--pipeline-tools",
+        help=(
+            f"Path to the {PIPELINE_TOOLS_COMMAND} command that checks the curated "
+            "config. Default: the one next to the Python interpreter, else on PATH."
+        ),
+    )
+    parser.add_argument(
         "--log-level",
         default=DEFAULT_LOG_LEVEL,
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -1615,6 +1783,7 @@ def main() -> None:
         pr_description_path=args.pr_description_out,
         github_repo=args.github_repo,
         version_source=args.version_source,
+        pipeline_tools_command=args.pipeline_tools,
     )
 
 

@@ -2,3 +2,4 @@ json5
 nipoppy
 pytest
 pytest_mock
+nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-tools@v0.1.0
