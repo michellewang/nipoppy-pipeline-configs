@@ -1,4 +1,6 @@
-# Run pipelines on test data on the end-to-end runner VM. Started by hand.
+# Run pipelines on test data on the end-to-end runner VM. Started by hand, or by
+# adding the "run-e2e" label to a pull request, which tests the pipeline directories
+# that the pull request changes.
 name: End-to-end
 
 on:
@@ -8,14 +10,57 @@ on:
         description: Pipeline directories, separated by spaces, e.g. pipelines/processing/mriqc-24.0.2.
         type: string
         required: true
+      ref:
+        description: "Branch or commit with the pipelines, e.g. bot/draft-fmriprep-25.2.6. Default: the branch the run is started on."
+        type: string
+        default: ""
+  # Runs this file from main, as the runner VM requires. The pull request's files
+  # are only read as data, and pull requests from forks are refused.
+  pull_request_target:  # zizmor: ignore[dangerous-triggers]
+    types: [labeled]
 
 permissions: {}
 
 jobs:
+  changed-pipelines:
+    if: >-
+      github.repository == 'neurodatascience/nipoppy-pipeline-configs'
+      && github.event_name == 'pull_request_target'
+      && github.event.label.name == 'run-e2e'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      pipelines: ${{ steps.list.outputs.pipelines }}
+    steps:
+      - name: List the pipeline directories changed by the pull request
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # pipelines/<type>/<name>-<version>/<file>
+          pipelines=$(gh pr diff "$PR_NUMBER" --repo "$REPO" --name-only |
+            awk -F/ '$1 == "pipelines" && NF >= 4 { print $1 "/" $2 "/" $3 }' |
+            sort -u | tr '\n' ' ')
+          echo "Pipelines: ${pipelines:-none}"
+          echo "pipelines=$pipelines" >>"$GITHUB_OUTPUT"
+
   e2e:
-    if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
-    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.3.0
+    needs: changed-pipelines
+    # changed-pipelines is skipped for manual runs
+    if: >-
+      !cancelled()
+      && github.repository == 'neurodatascience/nipoppy-pipeline-configs'
+      && (github.event_name == 'workflow_dispatch'
+          || (needs.changed-pipelines.result == 'success'
+              && needs.changed-pipelines.outputs.pipelines != ''))
+    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.3.3
     permissions:
       contents: read
     with:
-      pipelines: ${{ inputs.pipelines }}
+      pipelines: ${{ inputs.pipelines || needs.changed-pipelines.outputs.pipelines }}
+      ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
