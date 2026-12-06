@@ -12,7 +12,7 @@ from nipoppy.tabular.manifest import Manifest
 from nipoppy.utils.utils import load_json
 from nipoppy.workflows.dataset_init import InitWorkflow
 
-DPATH_ROOT = Path(__file__).parent.parent
+DPATH_ROOT = Path(__file__).resolve().parents[2]
 DPATH_PROCESSING = DPATH_ROOT / "pipelines" / "processing"
 FPATH_SETUP = DPATH_ROOT / ".nipoppy-pipeline-tools" / "setup.yml"
 

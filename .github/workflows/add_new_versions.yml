@@ -1,0 +1,194 @@
+name: Add new pipeline versions
+
+on:
+  # schedule:
+  #   - cron: "0 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: add-new-versions
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  DESCRIPTOR_FILENAME: descriptor.json
+  PIPELINE_INFO_FILENAME: .pipeline_info.yml
+  # top-level directory containing pipeline config subdirectories
+  PIPELINES_DIRNAME: pipelines
+  # versions with an open pull request from this branch prefix are skipped
+  PR_BRANCH_PREFIX: bot/draft-
+  # newest Python to install pipelines with
+  MAX_PYTHON_VERSION: "3.14"
+
+jobs:
+  detect-new-versions:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # to skip versions that already have an open pull request
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: 3.14
+      - name: Install dependencies
+        run: pip install pyyaml packaging
+      - name: Detect new pipeline versions
+        id: detect
+        run: |
+          python scripts/detect_new_versions.py "$PIPELINE_INFO_FILENAME" "$GITHUB_OUTPUT" \
+            --pr-branch-prefix "$PR_BRANCH_PREFIX" \
+            --pipelines-dir "$PIPELINES_DIRNAME"
+
+  generate-config-files:
+    needs: detect-new-versions
+    if: needs.detect-new-versions.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    # The pull request is opened by a GitHub App.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect-new-versions.outputs.matrix) }}
+    env:
+      PIPELINE_REPO_DIR: ${{ matrix.name }}
+      PIPELINE_CONFIGS_REPO_DIR: nipoppy-pipeline-configs
+      # paths below should be outside the configs repo,
+      STARTING_CONFIG_DIR: starting-config
+      DIFF_FILENAME: source-code.diff
+      PR_DESCRIPTION_FILENAME: pr-description.md
+      # from the matrix, used in run steps through the environment
+      PIPELINE_NAME: ${{ matrix.name }}
+      PIPELINE_TYPE: ${{ matrix.pipeline-type }}
+      VERSION: ${{ matrix.version }}
+      REFERENCE_VERSION: ${{ matrix.reference-version }}
+      SOURCE_CODE_DIRECTORY: ${{ matrix.source-code-directory }}
+      GITHUB_REPO: ${{ matrix.github-repo }}
+      VERSION_SOURCE: ${{ matrix.version-source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ matrix.github-repo }}
+          ref: ${{ matrix.version }}
+          path: ${{ env.PIPELINE_REPO_DIR }}
+          fetch-depth: 0 # tags of both versions are needed for the source code diff
+      # create-pull-request pushes with its own token
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          path: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}
+          persist-credentials: false
+      # to run the next step
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.MAX_PYTHON_VERSION }}
+      - name: Choose the Python version
+        id: get-python-version
+        run: |
+          python -m pip install --quiet packaging
+          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/choose_python_version.py" \
+            "$PIPELINE_REPO_DIR" \
+            --max-version "$MAX_PYTHON_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ steps.get-python-version.outputs.python_version }}
+      - name: Install the pipeline
+        run: pip install "$PIPELINE_REPO_DIR" # TODO make path configurable
+      - name: Create a Boutiques descriptor file
+        uses: styx-api/python-cli-to-boutiques@0ca72a3d12285028ce706b90f84e5c1927e518c7  # v1.2.0
+        with:
+          parser-type: ${{ matrix.parser-type }}
+          parser-location: ${{ matrix.parser-location }}
+          prog-name: ${{ matrix.name }}
+          output-path: ${{ env.DESCRIPTOR_FILENAME }}
+          open-pr: false
+          exclude-version: false
+          updates-str: '{"tool-version": "${{ matrix.version }}", "container-image.image": "${{ matrix.docker-image }}:${{ matrix.version }}", "container-image.type": "docker"}'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: 3.14 # latest Nipoppy
+      - name: Install Nipoppy
+        run: |
+          pip install nipoppy@git+https://github.com/michellewang/nipoppy.git@bosh_cli_only
+          pip install boutiques@git+https://github.com/childmindresearch/boutiques_next.git
+          pip install json5 pyyaml
+      - name: Install nipoppy-pipeline-tools
+        run: |
+          pip install --no-deps \
+            "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-tools@v0.3.0"
+      - name: Generate starting config files
+        run: |
+          nipoppy pipeline create \
+            --type "$PIPELINE_TYPE" \
+            --source-descriptor "$DESCRIPTOR_FILENAME" \
+            "$STARTING_CONFIG_DIR"
+          # TODO remove
+          tree "$STARTING_CONFIG_DIR"
+          cat "$STARTING_CONFIG_DIR/config.json"
+      - name: Create source code diff file
+        run: |
+          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/create_diff_file.py" \
+            --repo-path "$PIPELINE_REPO_DIR" \
+            --reference-version "$REFERENCE_VERSION" \
+            --version "$VERSION" \
+            --source-code-directory "$SOURCE_CODE_DIRECTORY" \
+            --output-path "$DIFF_FILENAME"
+      - name: Curate config files with an LLM
+        env:
+          REFERENCE_CONFIG_DIR: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/${{ env.PIPELINES_DIRNAME }}/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.reference-version }}
+          OUTPUT_CONFIG_DIR: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}/${{ env.PIPELINES_DIRNAME }}/${{ matrix.pipeline-type }}/${{ matrix.name }}-${{ matrix.version }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+        run: |
+          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/update_config_with_llm.py" \
+            "$STARTING_CONFIG_DIR" \
+            --output-dir "$OUTPUT_CONFIG_DIR" \
+            --reference-dir "$REFERENCE_CONFIG_DIR" \
+            --diff-file "$DIFF_FILENAME" \
+            --pr-description-out "$PR_DESCRIPTION_FILENAME" \
+            --github-repo "$GITHUB_REPO" \
+            --version-source "$VERSION_SOURCE"
+      # the next steps also run if curation failed, so the files can be fixed by hand
+      # the PR description only exists if curation started
+      - name: Add PR description to job summary
+        if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
+        run: cat "$PR_DESCRIPTION_FILENAME" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the new version in the pipeline info file
+        if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
+        run: |
+          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/update_pipeline_info.py" \
+            "$PIPELINE_CONFIGS_REPO_DIR/$PIPELINE_INFO_FILENAME" \
+            --name "$PIPELINE_NAME" \
+            --version "$VERSION"
+      - name: Create a GitHub App token
+        id: app-token
+        if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.NEURODATASCIENCE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.NEURODATASCIENCE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open PR
+        if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1  # v8.1.3
+        with:
+          path: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}
+          token: ${{ steps.app-token.outputs.token }}
+          branch: ${{ env.PR_BRANCH_PREFIX }}${{ matrix.name }}-${{ matrix.version }}
+          title: Add ${{ matrix.name }} ${{ matrix.version }}
+          commit-message: Add ${{ matrix.name }} ${{ matrix.version }} config files
+          body-path: ${{ env.PR_DESCRIPTION_FILENAME }}
+          draft: true
