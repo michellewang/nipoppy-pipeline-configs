@@ -1,6 +1,5 @@
 # Run pipelines on test data on the end-to-end runner VM. Started by hand, or by
-# adding the "run-e2e" label to a pull request, which tests the pipeline directories
-# that the pull request changes.
+# adding the "run-e2e" label to a pull request to test the pipelines it changes.
 name: End-to-end
 
 on:
@@ -14,8 +13,6 @@ on:
         description: "Branch or commit with the pipelines, e.g. bot/draft-fmriprep-25.2.6. Default: the branch the run is started on."
         type: string
         default: ""
-  # Runs this file from main, as the runner VM requires. The pull request's files
-  # are only read as data, and pull requests from forks are refused.
   pull_request_target:  # zizmor: ignore[dangerous-triggers]
     types: [labeled]
 
