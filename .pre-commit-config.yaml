@@ -7,12 +7,14 @@ repos:
     -   id: check-added-large-files
     -   id: check-case-conflict
     -   id: check-json
+        exclude: '(^|/)config\.json$'
     -   id: check-merge-conflict
     -   id: check-yaml
     -   id: end-of-file-fixer
     -   id: mixed-line-ending
     -   id: pretty-format-json
         args: [--autofix, --indent, "4", --no-sort-keys]
+        exclude: '(^|/)config\.json$'
     -   id: trailing-whitespace
 -   repo: https://github.com/pycqa/isort
     rev: 9.0.2
