@@ -1,3 +1,4 @@
+boutiques
 json5
 nipoppy
 pytest

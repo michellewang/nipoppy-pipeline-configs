@@ -117,12 +117,18 @@ jobs:
           updates-str: '{"tool-version": "${{ matrix.version }}", "container-image.image": "${{ matrix.docker-image }}:${{ matrix.version }}", "container-image.type": "docker"}'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: 3.14 # latest Nipoppy
+          python-version: 3.14
       - name: Install Nipoppy
+        # TODO switch to latest release of Nipoppy on PyPI
         run: |
-          pip install nipoppy@git+https://github.com/michellewang/nipoppy.git@bosh_cli_only
-          pip install boutiques@git+https://github.com/childmindresearch/boutiques_next.git
+          pip install "nipoppy @ git+https://github.com/nipoppy/nipoppy.git@main"
           pip install json5 pyyaml
+      # workaround until the Styx extensions get added to the official Boutiques schema
+      - name: Convert the Boutiques descriptor to schema 0.5
+        run: |
+          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/convert_styx_descriptor.py" \
+            "$DESCRIPTOR_FILENAME"
+          bosh validate "$DESCRIPTOR_FILENAME"
       - name: Install nipoppy-pipeline-tools
         run: |
           pip install --no-deps \
