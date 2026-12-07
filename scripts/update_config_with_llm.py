@@ -321,6 +321,8 @@ class Context:
     # "releases" if the pipeline publishes GitHub releases, "tags" if only tags
     version_source: str | None = None
     file_outcomes: list[FileOutcome] = field(default_factory=list)
+    # invocation JSON Schemas already generated, keyed by descriptor path
+    invocation_schemas: dict[Path, str] = field(default_factory=dict)
     pipeline_tools_command: str = PIPELINE_TOOLS_COMMAND
     pipeline_tools: PipelineToolsResult | None = None
 
@@ -741,6 +743,48 @@ def _substitutions_section(context: Context, role: str) -> str | None:
     )
 
 
+def _invocation_schema(descriptor_path: Path) -> str:
+    """Return the invocation JSON Schema of a Boutiques descriptor, as JSON text.
+
+    Runs ``bosh invocation -w`` on a copy of the descriptor, which writes the
+    schema into the copy.
+    """
+    error_prefix = f"Cannot generate the invocation schema for {descriptor_path}"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        copy_path = Path(tmp_dir) / descriptor_path.name
+        shutil.copyfile(descriptor_path, copy_path)
+        try:
+            process = subprocess.run(
+                ["bosh", "invocation", str(copy_path), "-w"],
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError as exception:
+            raise RuntimeError(f"{error_prefix}: bosh is not installed.") from exception
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"{error_prefix}: bosh invocation exited with code "
+                f"{process.returncode}:\n{process.stderr.strip()}"
+            )
+        try:
+            schema = json.loads(copy_path.read_text())["invocation-schema"]
+        except (ValueError, KeyError) as exception:
+            raise RuntimeError(
+                f"{error_prefix}: bosh invocation did not write an "
+                f"'invocation-schema' field ({exception!r})."
+            ) from exception
+    return json.dumps(schema, indent=2)
+
+
+def _get_invocation_schema(context: Context, descriptor_path: Path) -> str:
+    """Return the invocation schema for ``descriptor_path``."""
+    if descriptor_path not in context.invocation_schemas:
+        context.invocation_schemas[descriptor_path] = _invocation_schema(
+            descriptor_path
+        )
+    return context.invocation_schemas[descriptor_path]
+
+
 def _build_curation_prompt(context: Context, entry: FileEntry) -> str:
     """Build the LLM prompt to curate a single config file."""
     if entry.role == "CONFIG_FILE":
@@ -765,11 +809,20 @@ def _build_curation_prompt(context: Context, entry: FileEntry) -> str:
         ),
         "Preserve top-level comments in this file. Add new comments as needed.",
         ROLE_GUIDANCE[entry.role],
-        (
-            "Here is the reference file from a previous version "
-            f"to follow:\n{reference_path.read_text()}"
-        ),
     ]
+    if entry.role == "INVOCATION_FILE":
+        if entry.descriptor_path is None:
+            raise ValueError(
+                f"Step {entry.step_name} has an invocation file but no descriptor."
+            )
+        sections.append(
+            "Here is the JSON Schema that the invocation must satisfy:\n"
+            f"{_get_invocation_schema(context, entry.descriptor_path)}"
+        )
+    sections.append(
+        "Here is the reference file from a previous version "
+        f"to follow:\n{reference_path.read_text()}"
+    )
     sections_for_role = DIFF_SUMMARY_SECTIONS_BY_ROLE.get(entry.role)
     if sections_for_role:
         if context.diff_summary is None:

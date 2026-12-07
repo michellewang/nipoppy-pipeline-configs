@@ -1,5 +1,6 @@
 """Test the LLM-based pipeline config curation script."""
 
+import dataclasses
 import importlib.util
 import json
 import subprocess
@@ -71,14 +72,57 @@ def _finding(check_id, message, file=None, severity="error", blocking=True):
     }
 
 
+CANNED_INVOCATION_SCHEMA = {
+    "type": "object",
+    "required": ["foo", "bar"],
+    "properties": {"foo": {"type": "string"}, "bar": {"type": "string"}},
+}
+
+
+class FakeInvocationSchema:
+    """Stands in for ``bosh invocation <descriptor> -w``.
+
+    Writes ``schema`` into the descriptor under "invocation-schema", or
+    ``written_text`` instead of the descriptor if it is set. ``calls`` holds
+    the command lines.
+    """
+
+    def __init__(self):
+        self.schema = CANNED_INVOCATION_SCHEMA
+        self.written_text = None
+        self.stderr = ""
+        self.returncode = 0
+        self.calls = []
+
+    def run(self, args, **kwargs):
+        """Record ``args`` and write the schema into the descriptor."""
+        self.calls.append(args)
+        if self.returncode == 0:
+            descriptor_path = Path(args[2])
+            if self.written_text is not None:
+                descriptor_path.write_text(self.written_text)
+            elif self.schema is not None:
+                descriptor = json.loads(descriptor_path.read_text())
+                descriptor["invocation-schema"] = self.schema
+                descriptor_path.write_text(json.dumps(descriptor))
+        return subprocess.CompletedProcess(args, self.returncode, "", self.stderr)
+
+
 @pytest.fixture(autouse=True)
-def pipeline_tools(monkeypatch) -> FakePipelineTools:
+def invocation_schema() -> FakeInvocationSchema:
+    return FakeInvocationSchema()
+
+
+@pytest.fixture(autouse=True)
+def pipeline_tools(monkeypatch, invocation_schema) -> FakePipelineTools:
     fake = FakePipelineTools()
     run = subprocess.run
 
     def fake_run(args, **kwargs):
         if args[0] == "fake-pipeline-tools":
             return fake.run(args, **kwargs)
+        if args[:2] == ["bosh", "invocation"] and "-w" in args:
+            return invocation_schema.run(args, **kwargs)
         return run(args, **kwargs)
 
     monkeypatch.setattr(MODULE.subprocess, "run", fake_run)
@@ -548,6 +592,133 @@ def test_curation_prompt_includes_substitutions(tmp_path: Path):
     prompt = MODULE._build_curation_prompt(context, entry)
     assert "Available Nipoppy substitutions:\n" in prompt
     assert "- [[NIPOPPY_DPATH_PIPELINE_OUTPUT]]: output directory" in prompt
+
+
+INVOCATION_SCHEMA_HEADER = "Here is the JSON Schema that the invocation must satisfy:\n"
+
+
+def test_curation_prompt_includes_invocation_schema(tmp_path: Path, invocation_schema):
+    context = _context_with_substitutions(tmp_path)
+    _set_empty_diff_summary(context)
+    entry = context.new_files["default:INVOCATION_FILE"]
+    prompt = MODULE._build_curation_prompt(context, entry)
+    schema_text = json.dumps(CANNED_INVOCATION_SCHEMA, indent=2)
+    assert INVOCATION_SCHEMA_HEADER + schema_text in prompt
+    # after the role guidance, before the reference file
+    schema_index = prompt.index(INVOCATION_SCHEMA_HEADER)
+    assert prompt.index(MODULE.ROLE_GUIDANCE["INVOCATION_FILE"]) < schema_index
+    assert schema_index < prompt.index("reference file from a previous version")
+    # bosh writes into a copy, never into the descriptor itself
+    ((_, _, copy_path, _),) = invocation_schema.calls
+    assert copy_path != str(entry.descriptor_path)
+    assert Path(copy_path).name == entry.descriptor_path.name
+    assert "invocation-schema" not in entry.descriptor_path.read_text()
+
+
+@pytest.mark.parametrize("role", ["TRACKER_CONFIG_FILE", "HPC_CONFIG_FILE"])
+def test_curation_prompt_other_roles_exclude_invocation_schema(
+    tmp_path: Path, invocation_schema, role
+):
+    context = _context_with_substitutions(tmp_path)
+    _set_empty_diff_summary(context)
+    prompt = MODULE._build_curation_prompt(
+        context, context.new_files[f"default:{role}"]
+    )
+    assert INVOCATION_SCHEMA_HEADER not in prompt
+    assert invocation_schema.calls == []
+
+
+def test_curation_prompt_invocation_without_descriptor_raises(tmp_path: Path):
+    context = _context_with_substitutions(tmp_path)
+    _set_empty_diff_summary(context)
+    entry = dataclasses.replace(
+        context.new_files["default:INVOCATION_FILE"], descriptor_path=None
+    )
+    with pytest.raises(ValueError, match="no descriptor"):
+        MODULE._build_curation_prompt(context, entry)
+
+
+def test_invocation_schema_generated_once_per_descriptor(
+    tmp_path: Path, invocation_schema
+):
+    context = _context_with_substitutions(tmp_path)
+    _set_empty_diff_summary(context)
+    entry = context.new_files["default:INVOCATION_FILE"]
+    first = MODULE._build_curation_prompt(context, entry)
+    second = MODULE._build_curation_prompt(context, entry)
+    assert first == second
+    assert len(invocation_schema.calls) == 1
+
+
+def test_invocation_schema_nonzero_exit_raises(tmp_path: Path, invocation_schema):
+    _write_valid_descriptor(tmp_path)
+    invocation_schema.returncode = 2
+    invocation_schema.stderr = "Invalid descriptor.\n"
+    with pytest.raises(RuntimeError, match="exited with code 2:\nInvalid descriptor"):
+        MODULE._invocation_schema(tmp_path / "descriptor.json")
+
+
+@pytest.mark.parametrize("written_text", ["not json", '{"name": "test"}'])
+def test_invocation_schema_not_written_raises(
+    tmp_path: Path, invocation_schema, written_text
+):
+    _write_valid_descriptor(tmp_path)
+    invocation_schema.written_text = written_text
+    with pytest.raises(RuntimeError, match="did not write an 'invocation-schema'"):
+        MODULE._invocation_schema(tmp_path / "descriptor.json")
+
+
+def test_invocation_schema_bosh_missing_raises(tmp_path: Path, monkeypatch):
+    _write_valid_descriptor(tmp_path)
+
+    def fake_run(args, **kwargs):
+        raise FileNotFoundError(args[0])
+
+    monkeypatch.setattr(MODULE.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="bosh is not installed"):
+        MODULE._invocation_schema(tmp_path / "descriptor.json")
+
+
+def test_invocation_schema_with_installed_bosh(tmp_path: Path, monkeypatch):
+    # the real bosh: boutiques and boutiques_next both list the inputs
+    monkeypatch.setattr(MODULE.subprocess, "run", subprocess.run)
+    _write_valid_descriptor(tmp_path)
+    descriptor_text = (tmp_path / "descriptor.json").read_text()
+    schema = json.loads(MODULE._invocation_schema(tmp_path / "descriptor.json"))
+    assert set(schema["properties"]) == {"foo", "bar"}
+    assert (tmp_path / "descriptor.json").read_text() == descriptor_text
+
+
+def test_curate_config_files_retry_prompt_includes_invocation_schema(
+    tmp_path: Path, monkeypatch, invocation_schema
+):
+    config_dir = _make_processing_pipeline_with_reference(tmp_path)
+    context = _build_context(
+        config_dir, reference_dir=config_dir.with_name("fmriprep-25.2.4")
+    )
+    _set_empty_diff_summary(context)
+    invocation_prompts = []
+
+    def fake_call(llm_config, system_prompt, user_prompt):
+        if "INVOCATION_FILE" in user_prompt:
+            invocation_prompts.append(user_prompt)
+            if len(invocation_prompts) == 1:
+                return "not json"
+            return json.dumps(VALID_INVOCATION)
+        if "TRACKER_CONFIG_FILE" in user_prompt:
+            return json.dumps(VALID_TRACKER)
+        return "{}"
+
+    monkeypatch.setattr(MODULE, "_call_llm", fake_call)
+    llm_config = MODULE.LLMConfig(api_key="key", model="model", base_url="url")
+
+    MODULE._curate_config_files(llm_config, context, max_retries=1)
+
+    assert len(invocation_prompts) == 2
+    retry_prompt = invocation_prompts[1]
+    assert "previous attempt was not valid" in retry_prompt
+    assert INVOCATION_SCHEMA_HEADER in retry_prompt
+    assert len(invocation_schema.calls) == 1
 
 
 def test_parser_accepts_substitutions_reference(tmp_path: Path):
