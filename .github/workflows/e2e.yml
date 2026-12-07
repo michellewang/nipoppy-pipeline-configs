@@ -1,5 +1,6 @@
-# Run pipelines on test data on the end-to-end runner VM. Started by hand, or by
-# adding the "run-e2e" label to a pull request to test the pipelines it changes.
+# Run pipelines on test data, through the end-to-end runner VM. Started by hand,
+# or by adding the "run-e2e" label to a pull request to test the pipelines it
+# changes.
 name: End-to-end
 
 on:
@@ -55,7 +56,7 @@ jobs:
       && (github.event_name == 'workflow_dispatch'
           || (needs.changed-pipelines.result == 'success'
               && needs.changed-pipelines.outputs.pipelines != ''))
-    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.3.3
+    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.4.0
     permissions:
       contents: read
     with:

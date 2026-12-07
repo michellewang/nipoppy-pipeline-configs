@@ -132,7 +132,7 @@ jobs:
       - name: Install nipoppy-pipeline-tools
         run: |
           pip install --no-deps \
-            "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-tools@v0.3.0"
+            "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-tools@v0.4.0"
       - name: Generate starting config files
         run: |
           nipoppy pipeline create \
