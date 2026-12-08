@@ -21,6 +21,7 @@ pipelines:
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+    # T1w and task BOLD in two sessions
     e2e:
       data:
         type: openneuro
@@ -28,15 +29,13 @@ pipelines:
         dataset_version: 1.0.2
       participant_id: "01"
       session_id: test
-      invocation_overrides:
-        default:
-          sloppy: true
   fs_stats:
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
   mriqc:
     variables:
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+    # T1w and task BOLD in two sessions
     e2e:
       data:
         type: openneuro
@@ -48,6 +47,14 @@ pipelines:
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+    # T1w and multi-shell DWI with AP/PA fieldmaps in five sessions
+    e2e:
+      data:
+        type: openneuro
+        dataset_id: ds004097
+        dataset_version: 1.1.0
+      participant_id: NDARDD890AYU
+      session_id: "01"
   qsirecon:
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
@@ -57,10 +64,26 @@ pipelines:
   deepprep:
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
+    # Cross-sectional dataset with one session folder: T1w and resting-state BOLD.
+    e2e:
+      data:
+        type: openneuro
+        dataset_id: ds002080
+        dataset_version: 4.0.1
+      participant_id: CON02
+      # No session_id: ANALYSIS_LEVEL is "participant".
   petprep:
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
+    # T1w and dynamic PET, with full PET-BIDS metadata, in the same session.
+    e2e:
+      data:
+        type: openneuro
+        dataset_id: ds001421
+        dataset_version: 1.4.1
+      participant_id: "01"
+      session_id: baseline
   xcp_d:
     variables:
       FMRIPREP_VERSION: 25.2.5
