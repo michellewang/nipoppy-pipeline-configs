@@ -20,6 +20,8 @@ env:
   PR_BRANCH_PREFIX: bot/draft-
   # newest Python to install pipelines with
   MAX_PYTHON_VERSION: "3.14"
+  # Python for the configs repo scripts
+  UV_PYTHON: "3.14"
 
 jobs:
   detect-new-versions:
@@ -36,15 +38,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: 3.14
-      - name: Install dependencies
-        run: pip install pyyaml packaging
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Detect new pipeline versions
         id: detect
         run: |
-          python scripts/detect_new_versions.py "$PIPELINE_INFO_FILENAME" "$GITHUB_OUTPUT" \
+          uv run --locked python scripts/detect_new_versions.py "$PIPELINE_INFO_FILENAME" "$GITHUB_OUTPUT" \
             --pr-branch-prefix "$PR_BRANCH_PREFIX" \
             --pipelines-dir "$PIPELINES_DIRNAME"
 
@@ -62,6 +60,11 @@ jobs:
     env:
       PIPELINE_REPO_DIR: ${{ matrix.name }}
       PIPELINE_CONFIGS_REPO_DIR: nipoppy-pipeline-configs
+      # uv commands use the configs repo's pyproject.toml and uv.lock
+      UV_PROJECT: nipoppy-pipeline-configs
+      # keep the nipoppy installed from main below
+      # TODO remove once nipoppy is installed from PyPI
+      UV_NO_SYNC: "1"
       # paths below should be outside the configs repo,
       STARTING_CONFIG_DIR: starting-config
       DIFF_FILENAME: source-code.diff
@@ -88,23 +91,32 @@ jobs:
           repository: ${{ github.repository }}
           path: ${{ env.PIPELINE_CONFIGS_REPO_DIR }}
           persist-credentials: false
-      # to run the next step
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: ${{ env.MAX_PYTHON_VERSION }}
+      # do not activate the uv environment: the descriptor step below uses the
+      # pipeline's own environment, which is put on PATH
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install the configs repo dependencies
+        # TODO switch to latest release of Nipoppy on PyPI
+        run: |
+          uv sync --locked --group pipeline-tools
+          uv pip install --python "$PIPELINE_CONFIGS_REPO_DIR/.venv" \
+            "nipoppy @ git+https://github.com/nipoppy/nipoppy.git@main"
       - name: Choose the Python version
         id: get-python-version
         run: |
-          python -m pip install --quiet packaging
-          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/choose_python_version.py" \
+          uv run python "$PIPELINE_CONFIGS_REPO_DIR/scripts/choose_python_version.py" \
             "$PIPELINE_REPO_DIR" \
             --max-version "$MAX_PYTHON_VERSION" \
             --github-output "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: ${{ steps.get-python-version.outputs.python_version }}
       - name: Install the pipeline
-        run: pip install "$PIPELINE_REPO_DIR" # TODO make path configurable
+        env:
+          PYTHON_VERSION: ${{ steps.get-python-version.outputs.python_version }}
+          PIPELINE_VENV: ${{ runner.temp }}/pipeline-venv
+        run: |
+          # use --seed to include pip in the env (needed by python-cli-to-boutiques)
+          uv venv --seed --python "$PYTHON_VERSION" "$PIPELINE_VENV"
+          # TODO make path configurable
+          uv pip install --python "$PIPELINE_VENV" "$PIPELINE_REPO_DIR"
+          echo "$PIPELINE_VENV/bin" >> "$GITHUB_PATH"
       - name: Create a Boutiques descriptor file
         uses: styx-api/python-cli-to-boutiques@0ca72a3d12285028ce706b90f84e5c1927e518c7  # v1.2.0
         with:
@@ -115,27 +127,15 @@ jobs:
           open-pr: false
           exclude-version: false
           updates-str: '{"tool-version": "${{ matrix.version }}", "container-image.image": "${{ matrix.docker-image }}:${{ matrix.version }}", "container-image.type": "docker"}'
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: 3.14
-      - name: Install Nipoppy
-        # TODO switch to latest release of Nipoppy on PyPI
-        run: |
-          pip install "nipoppy @ git+https://github.com/nipoppy/nipoppy.git@main"
-          pip install json5 pyyaml
       # workaround until the Styx extensions get added to the official Boutiques schema
       - name: Convert the Boutiques descriptor to schema 0.5
         run: |
-          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/convert_styx_descriptor.py" \
+          uv run python "$PIPELINE_CONFIGS_REPO_DIR/scripts/convert_styx_descriptor.py" \
             "$DESCRIPTOR_FILENAME"
-          bosh validate "$DESCRIPTOR_FILENAME"
-      - name: Install nipoppy-pipeline-tools
-        run: |
-          pip install --no-deps \
-            "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-tools@v0.5.0"
+          uv run bosh validate "$DESCRIPTOR_FILENAME"
       - name: Generate starting config files
         run: |
-          nipoppy pipeline create \
+          uv run nipoppy pipeline create \
             --type "$PIPELINE_TYPE" \
             --source-descriptor "$DESCRIPTOR_FILENAME" \
             "$STARTING_CONFIG_DIR"
@@ -144,7 +144,7 @@ jobs:
           cat "$STARTING_CONFIG_DIR/config.json"
       - name: Create source code diff file
         run: |
-          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/create_diff_file.py" \
+          uv run python "$PIPELINE_CONFIGS_REPO_DIR/scripts/create_diff_file.py" \
             --repo-path "$PIPELINE_REPO_DIR" \
             --reference-version "$REFERENCE_VERSION" \
             --version "$VERSION" \
@@ -158,7 +158,7 @@ jobs:
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
         run: |
-          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/update_config_with_llm.py" \
+          uv run python "$PIPELINE_CONFIGS_REPO_DIR/scripts/update_config_with_llm.py" \
             "$STARTING_CONFIG_DIR" \
             --output-dir "$OUTPUT_CONFIG_DIR" \
             --reference-dir "$REFERENCE_CONFIG_DIR" \
@@ -174,7 +174,7 @@ jobs:
       - name: Record the new version in the pipeline info file
         if: ${{ !cancelled() && hashFiles(env.PR_DESCRIPTION_FILENAME) != '' }}
         run: |
-          python "$PIPELINE_CONFIGS_REPO_DIR/scripts/update_pipeline_info.py" \
+          uv run python "$PIPELINE_CONFIGS_REPO_DIR/scripts/update_pipeline_info.py" \
             "$PIPELINE_CONFIGS_REPO_DIR/$PIPELINE_INFO_FILENAME" \
             --name "$PIPELINE_NAME" \
             --version "$VERSION"

@@ -1,0 +1,32 @@
+[project]
+name = "nipoppy-pipeline-configs"
+version = "0.0.0"
+description = "Nipoppy pipeline configurations maintained by neurodatascience"
+requires-python = ">=3.11"
+# used by scripts/ and tests/.
+dependencies = [
+    "boutiques",
+    "json5",
+    "nipoppy",
+    "packaging",
+    "pyyaml",
+]
+
+[dependency-groups]
+test = ["pytest", "pytest-mock"]
+pipeline-tools = ["nipoppy-pipeline-tools"]
+dev = [
+    {include-group = "test"},
+    {include-group = "pipeline-tools"},
+    "prek",
+]
+
+[tool.uv]
+# there is nothing to build or install.
+package = false
+# disable automatic `--group dev`
+default-groups = []
+
+[tool.uv.sources]
+# keep this tag in step with the reusable workflows in .github/workflows/.
+nipoppy-pipeline-tools = { git = "https://github.com/nipoppy/pipeline-tools", tag = "v0.5.0" }

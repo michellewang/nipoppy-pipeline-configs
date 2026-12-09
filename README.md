@@ -13,11 +13,17 @@ Its settings are in `.nipoppy-pipeline-tools/`.
 To run the checks locally:
 
 ```console
-pip install "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-tools@v0.5.0"
-nipoppy-pipeline-tools check pipelines/processing/mriqc-24.0.2
+uv sync --group pipeline-tools
+uv run nipoppy-pipeline-tools check pipelines/processing/mriqc-24.0.2
 ```
 
 Additional tests for pipelines and repo scripts are in `tests`.
+To run them:
+
+```console
+uv sync --group test
+uv run pytest tests
+```
 
 ## Publishing
 
@@ -29,7 +35,8 @@ It publishes every changed pipeline that has a record in `zenodo_ids.json`.
 ```console
 git switch main
 git pull
-nipoppy-pipeline-tools publish <PATH_TO_PIPELINE> --zenodo-token-file <TOKEN_FILE>
+uv sync --group pipeline-tools
+uv run nipoppy-pipeline-tools publish <PATH_TO_PIPELINE> --zenodo-token-file <TOKEN_FILE>
 ```
 
 The above command will make a community inclusion request to the `neurodatascience` community on Zenodo.

@@ -1,6 +1,0 @@
-boutiques
-json5
-nipoppy
-pytest
-pytest_mock
-pyyaml

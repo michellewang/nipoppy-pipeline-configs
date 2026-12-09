@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         # test on latest release and dev version
-        nipoppy-pip-source: ["nipoppy", "git+https://github.com/nipoppy/nipoppy.git@main"]
+        nipoppy-source: ["nipoppy", "nipoppy @ git+https://github.com/nipoppy/nipoppy.git@main"]
 
     # only trigger on upstream repo
     if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
@@ -45,17 +45,19 @@ jobs:
         # needed for the changelog test
         fetch-depth: 0
 
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         python-version: ${{ env.PYTHON_VERSION }}
-        allow-prereleases: true
 
-    - name: Install package
+    - name: Install dependencies
+      env:
+        NIPOPPY_SOURCE: ${{ matrix.nipoppy-source }}
       run: |
-        pip install -U pip
-        pip install -r requirements.txt
-        pip install ${{ matrix.nipoppy-pip-source }}
+        uv sync --locked --group test
+        # use --upgrade to not be restricted to the lockfile
+        uv pip install --upgrade "$NIPOPPY_SOURCE"
 
     - name: Run tests
       run: |
-        python -m pytest -ra -q -vv tests/
+        # --no-sync keeps the nipoppy installed above
+        uv run --no-sync python -m pytest -ra -q -vv tests/
