@@ -1,18 +1,14 @@
 # nipoppy-pipeline-configs
 
-This repository contains default configurations for pipelines used by the Neurodatascience-ORIGAMI lab.
+This repository contains Nipoppy pipeline configurations maintained by the `neurodatascience` GitHub organization.
 
 Each pipeline is a folder `pipelines/<type>/<name>-<version>/` that can be installed with `nipoppy pipeline install`.
-The pipelines are published on Zenodo, and `zenodo_ids.json` lists the Zenodo record of each one.
+The pipelines are published on Zenodo, and information about the Zenodo records can be found in `zenodo_ids.json`.
 
 ## Checks
 
 Pull requests are checked with [nipoppy-pipeline-tools](https://github.com/nipoppy/pipeline-tools) (`.github/workflows/validate.yml`).
-It validates the files with Nipoppy, checks the lab's conventions and safety rules, and renders every step's command line in a temporary study.
-Its settings are in `.nipoppy-pipeline-tools/`:
-
-- `policy.yml`: the container registries pipelines may use, and how strict the checks are.
-- `setup.yml`: the values of the pipelines' variables, and the test data for end-to-end runs.
+Its settings are in `.nipoppy-pipeline-tools/`.
 
 To run the checks locally:
 
@@ -21,28 +17,26 @@ pip install "nipoppy-pipeline-tools @ git+https://github.com/nipoppy/pipeline-to
 nipoppy-pipeline-tools check pipelines/processing/mriqc-24.0.2
 ```
 
-`tests/pipelines/` holds the checks that nipoppy-pipeline-tools doesn't do: running each processing pipeline's tracker.
-`tests/scripts/` tests the scripts that add new pipeline versions.
+Additional tests for pipelines and repo scripts are in `tests`.
 
 ## Publishing
 
-Uploads to Zenodo can't be undone.
+**New versions of existing pipelines** are uploaded by the `Publish to Zenodo` workflow (`.github/workflows/publish.yml`) when a pull request is merged.
+It publishes every changed pipeline that has a record in `zenodo_ids.json`.
 
-**New versions of published pipelines** are uploaded by the `Publish to Zenodo` workflow (`.github/workflows/publish.yml`) when a pull request is merged.
-It publishes every changed pipeline that has a record in `zenodo_ids.json`, after a maintainer approves the run.
-
-**New pipelines** are published by a maintainer from their own computer, with their own Zenodo token, after the pull request is merged:
+**New pipelines** should be published by a maintainer from their own computer, with their own Zenodo token, after the pull request is merged:
 
 ```console
-git switch main && git pull
-nipoppy-pipeline-tools publish pipelines/processing/mriqc-24.0.2 --zenodo-token-file <token file>
+git switch main
+git pull
+nipoppy-pipeline-tools publish <PATH_TO_PIPELINE> --zenodo-token-file <TOKEN_FILE>
 ```
 
-It runs the checks again, creates the record, and asks the communities in `.nipoppy-pipeline-tools/setup.yml` to include it.
+The above command will make a community inclusion request to the `neurodatascience` community on Zenodo.
 
-`zenodo_ids.json` isn't edited by hand: the `Pull from the mirror` workflow (`.github/workflows/pull.yml`) adds new records and brings in changes made on Zenodo.
+`zenodo_ids.json` should not be edited by hand: this is handled by the `Pull from the mirror` workflow (`.github/workflows/pull.yml`).
 
 ## End-to-end runs
 
-The `End-to-end` workflow (`.github/workflows/e2e.yml`) runs pipelines on test data on the lab's runner VM.
-Start it by hand with the pipeline folders to run.
+The `End-to-end` workflow (`.github/workflows/e2e.yml`) runs pipelines on test data on a self-hosted GitHub runner.
+It can be started by hand or by applying the `run-e2e` label to PRs.
