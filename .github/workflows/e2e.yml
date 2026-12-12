@@ -64,5 +64,5 @@ jobs:
     with:
       pipelines: ${{ inputs.pipelines || needs.changed-pipelines.outputs.pipelines }}
       ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
-      # Empty for manual runs: job summary only.
-      pr-number: ${{ github.event.pull_request.number }}
+      # A string, as the called workflow expects. Empty for manual runs: job summary only.
+      pr-number: ${{ format('{0}', github.event.pull_request.number) }}
