@@ -21,7 +21,7 @@ permissions: {}
 
 jobs:
   add-new-versions:
-    uses: nipoppy/pipeline-tools/.github/workflows/add_new_versions.yml@v0.6.3
+    uses: nipoppy/pipeline-tools/.github/workflows/add_new_versions.yml@v0.6.4
     permissions:
       contents: read
       # to skip versions that already have an open pull request
