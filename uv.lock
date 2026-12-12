@@ -530,12 +530,12 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "nipoppy-pipeline-tools", git = "https://github.com/nipoppy/pipeline-tools?tag=v0.6.1" },
+    { name = "nipoppy-pipeline-tools", git = "https://github.com/nipoppy/pipeline-tools?tag=v0.6.3" },
     { name = "prek" },
     { name = "pytest" },
     { name = "pytest-mock" },
 ]
-pipeline-tools = [{ name = "nipoppy-pipeline-tools", git = "https://github.com/nipoppy/pipeline-tools?tag=v0.6.1" }]
+pipeline-tools = [{ name = "nipoppy-pipeline-tools", git = "https://github.com/nipoppy/pipeline-tools?tag=v0.6.3" }]
 test = [
     { name = "pytest" },
     { name = "pytest-mock" },
@@ -543,8 +543,8 @@ test = [
 
 [[package]]
 name = "nipoppy-pipeline-tools"
-version = "0.6.1"
-source = { git = "https://github.com/nipoppy/pipeline-tools?tag=v0.6.1#2dd33ddb026546c4583a789c832f22243bc6aa97" }
+version = "0.6.3"
+source = { git = "https://github.com/nipoppy/pipeline-tools?tag=v0.6.3#73c91d2bf31400e355052593faaa05698f9aa366" }
 dependencies = [
     { name = "click" },
     { name = "httpx" },
