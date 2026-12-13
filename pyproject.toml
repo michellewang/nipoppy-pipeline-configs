@@ -26,4 +26,4 @@ default-groups = []
 
 [tool.uv.sources]
 # keep this tag in step with the reusable workflows in .github/workflows/.
-nipoppy-pipeline-tools = { git = "https://github.com/nipoppy/pipeline-tools", tag = "v0.6.6" }
+nipoppy-pipeline-tools = { git = "https://github.com/nipoppy/pipeline-tools", tag = "v0.6.7" }
