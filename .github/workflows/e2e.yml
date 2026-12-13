@@ -2,6 +2,12 @@
 # or by adding the "run-e2e" label to a pull request to test the pipelines it
 # changes. Results go to the run's job summary and, for a pull request, to one
 # comment on it that later runs update.
+#
+# Adding the label approves the pull request's current commit, also from a fork:
+# its pipelines run on the runner. The run removes the label, so a later commit
+# needs a new review and label. The "Add new pipeline versions" workflow adds it
+# to the draft pull requests it opens; if their tests pass, they're marked ready
+# for review, with a comment if newer commits weren't tested.
 name: End-to-end
 
 on:
@@ -26,23 +32,31 @@ jobs:
       github.repository == 'neurodatascience/nipoppy-pipeline-configs'
       && github.event_name == 'pull_request_target'
       && github.event.label.name == 'run-e2e'
-      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: read
+      contents: read
+      pull-requests: write
     outputs:
       pipelines: ${{ steps.list.outputs.pipelines }}
     steps:
-      - name: List the pipeline directories changed by the pull request
-        id: list
+      - name: Remove the label
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+        run: gh api -X DELETE "repos/$REPO/issues/$PR_NUMBER/labels/run-e2e" --silent
+
+      - name: List the pipeline directories changed by the labelled commit
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           # pipelines/<type>/<name>-<version>/<file>
-          pipelines=$(gh pr diff "$PR_NUMBER" --repo "$REPO" --name-only |
+          pipelines=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --paginate --jq '.files[].filename' |
             awk -F/ '$1 == "pipelines" && NF >= 4 { print $1 "/" $2 "/" $3 }' |
             sort -u | tr '\n' ' ')
           echo "Pipelines: ${pipelines:-none}"
@@ -57,7 +71,7 @@ jobs:
       && (github.event_name == 'workflow_dispatch'
           || (needs.changed-pipelines.result == 'success'
               && needs.changed-pipelines.outputs.pipelines != ''))
-    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.6.4
+    uses: nipoppy/pipeline-tools/.github/workflows/e2e.yml@v0.6.5
     permissions:
       contents: read
       pull-requests: write
@@ -66,3 +80,33 @@ jobs:
       ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
       # A string, as the called workflow expects. Empty for manual runs: job summary only.
       pr-number: ${{ format('{0}', github.event.pull_request.number) }}
+      allow-forks: true
+
+  mark-ready:
+    needs: e2e
+    if: >-
+      github.event_name == 'pull_request_target'
+      && github.event.pull_request.draft
+      && startsWith(github.event.pull_request.head.ref, 'bot/draft-')
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && needs.e2e.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Mark the draft pull request ready for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          TESTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          gh pr ready "$PR_NUMBER" --repo "$REPO"
+          head=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq .headRefOid)
+          if [[ $head != "$TESTED_SHA" ]]; then
+            message="The end-to-end tests passed on ${TESTED_SHA:0:10}, so this pull request is ready for review, but it has newer commits (now at ${head:0:10}) that weren't tested. Check them, or add the run-e2e label to test them."
+            echo "::warning::$message"
+            gh pr comment "$PR_NUMBER" --repo "$REPO" --body "$message"
+          fi

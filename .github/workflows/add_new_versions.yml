@@ -2,6 +2,10 @@
 # updates settings in .nipoppy-pipeline-tools/setup.yml. An LLM drafts the
 # config files from those of the latest version in update_history.json.
 #
+# Each new pull request then gets its changelog entry and the "run-e2e" label,
+# which starts the end-to-end tests (e2e.yml). If they pass, e2e.yml marks the
+# pull request ready for review.
+#
 # The LLM API is set by the variables LLM_MODEL and LLM_BASE_URL and the secret
 # LLM_API_KEY. Commits and opens the pull requests as the lab's GitHub App: its
 # client ID is the variable NEURODATASCIENCE_BOT_CLIENT_ID and its private key
@@ -21,7 +25,7 @@ permissions: {}
 
 jobs:
   add-new-versions:
-    uses: nipoppy/pipeline-tools/.github/workflows/add_new_versions.yml@v0.6.4
+    uses: nipoppy/pipeline-tools/.github/workflows/add_new_versions.yml@v0.6.5
     permissions:
       contents: read
       # to skip versions that already have an open pull request
@@ -39,14 +43,15 @@ jobs:
   # The README of a new version is copied from the previous version. Once its
   # pull request exists, give it the new version and a changelog entry that
   # links the pull request, which tests/pipelines/test_changelogs.py requires.
-  add-changelog-entries:
+  # Then start the end-to-end tests on the pull request's final commit.
+  finish-drafts:
     needs: add-new-versions
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.add-new-versions.outputs.pull-requests != '[]' && needs.add-new-versions.outputs.pull-requests != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {}
     env:
-      PR_BRANCH_PREFIX: bot/draft-
+      PULL_REQUESTS: ${{ needs.add-new-versions.outputs.pull-requests }}
       REPO: ${{ github.repository }}
     steps:
       - name: Check out the README script
@@ -64,9 +69,10 @@ jobs:
           client-id: ${{ vars.NEURODATASCIENCE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.NEURODATASCIENCE_BOT_PRIVATE_KEY }}
           permission-contents: write
-          permission-pull-requests: read
+          # to add the label
+          permission-pull-requests: write
 
-      - name: Add the changelog entries
+      - name: Add the changelog entries and start the end-to-end tests
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
@@ -77,11 +83,10 @@ jobs:
           git config --global user.name "${APP_SLUG}[bot]"
           git config --global user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           script="$PWD/default-branch/scripts/new_version_readme.py"
-          gh pr list --repo "$REPO" --state open --limit 100 \
-            --json number,url,headRefName,isCrossRepository \
-            --jq '.[] | select((.isCrossRepository | not) and (.headRefName | startswith(env.PR_BRANCH_PREFIX))) | [.url, .headRefName] | @tsv' |
-          while IFS=$'\t' read -r url branch; do
+          jq -r '.[] | [.number, .url] | @tsv' <<<"$PULL_REQUESTS" |
+          while IFS=$'\t' read -r number url; do
             echo "::group::$url"
+            branch=$(gh pr view "$number" --repo "$REPO" --json headRefName --jq .headRefName)
             rm -rf pr
             git clone --quiet --branch "$branch" "https://github.com/$REPO.git" pr
             # pipeline directories that the default branch doesn't have
@@ -101,5 +106,8 @@ jobs:
                 echo "Added the changelog entry to $url."
               fi
             fi
+            # The App's token, unlike GITHUB_TOKEN, starts e2e.yml.
+            gh api -X POST "repos/$REPO/issues/$number/labels" -f "labels[]=run-e2e" --silent ||
+              echo "::warning::Couldn't add the run-e2e label to $url; add it by hand."
             echo "::endgroup::"
           done

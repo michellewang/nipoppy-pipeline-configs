@@ -43,14 +43,16 @@ pipelines:
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
-    # T1w and task BOLD in two sessions
+    # T1w and resting-state BOLD in one session, each with its own sidecar.
+    # Nipoppy leaves top-level files out of a participant's PyBIDS database, so
+    # a dataset with metadata like RepetitionTime only at the top level fails.
     e2e:
       data:
         type: openneuro
-        dataset_id: ds000114
-        dataset_version: 1.0.2
-      participant_id: "01"
-      session_id: test
+        dataset_id: ds002080
+        dataset_version: 4.0.1
+      participant_id: CON02
+      session_id: postop
     # New versions are drafted by the "Add new pipeline versions" workflow.
     updates:
       github_repo: nipreps/fmriprep

@@ -1,41 +1,111 @@
-# Publish new Zenodo versions of any changed pipeline upon a merge to main.
-# Can also be triggered manually to publish a single pipeline.
+# Publish to Zenodo:
+# - on a merge to main, new versions of the changed pipelines that already have
+#   a Zenodo record (in zenodo_ids.json);
+# - when a maintainer adds the "publish-to-zenodo" label to a pull request, after it
+#   is merged, the pipelines it changed that have no record yet, as new records;
+# - by hand, the given pipelines.
 #
-# Only pipelines listed in zenodo_ids.json are published. A pipeline without a
-# Zenodo record yet is skipped and named in the job summary: it needs to be
-# published manually first with `nipoppy pipeline upload`. Once the pull workflow
-# has added it to zenodo_ids.json, later changes will be published automatically.
 # The upload waits for approval in the zenodo-publish environment, which holds
-# the Zenodo token in the secret ZENODO_TOKEN.
+# the Zenodo token in the secret ZENODO_TOKEN. New records reach zenodo_ids.json
+# through the pull workflow.
 name: Publish to Zenodo
 
 on:
   push:
     branches: [main]
     paths: ["pipelines/**"]
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] only reads the PR's file list
+    types: [closed, labeled]
   workflow_dispatch:
     inputs:
-      pipeline:
-        description: Pipeline directory, e.g. pipelines/processing/petprep-0.0.10.
+      pipelines:
+        description: Pipeline directories, separated by spaces, e.g. pipelines/processing/petprep-0.0.10.
         type: string
         required: true
       zenodo-id:
-        description: Concept id of its Zenodo record, from zenodo_ids.json.
+        description: "Concept id of the Zenodo record to publish a new version of, for a single pipeline. Default: its entry in zenodo_ids.json, else a new record."
         type: string
-        required: true
+        default: ""
 
 permissions: {}
 
 jobs:
+  # Runs for a merged pull request with the label: when it's merged with the
+  # label, or when the label is added after the merge.
+  labelled-pipelines:
+    if: >-
+      github.repository == 'neurodatascience/nipoppy-pipeline-configs'
+      && github.event_name == 'pull_request_target'
+      && github.event.pull_request.merged
+      && contains(github.event.pull_request.labels.*.name, 'publish-to-zenodo')
+      && (github.event.action == 'closed' || github.event.label.name == 'publish-to-zenodo')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pipelines: ${{ steps.list.outputs.pipelines }}
+    steps:
+      - name: Check out zenodo_ids.json from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: zenodo_ids.json
+          sparse-checkout-cone-mode: false
+
+      - name: List the pull request's pipelines that have no Zenodo record
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          # whoever merged the pull request or added the label
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          set -euo pipefail
+          permission=$(gh api "repos/$REPO/collaborators/$SENDER/permission" --jq .permission)
+          case $permission in
+            admin | maintain | write) ;;
+            *)
+              echo "::error::$SENDER ($permission access) can't publish to Zenodo."
+              exit 1
+              ;;
+          esac
+          # pipelines/<type>/<name>-<version>/<file>
+          mapfile -t changed < <(
+            gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename' |
+              awk -F/ '$1 == "pipelines" && NF >= 4 { print $1 "/" $2 "/" $3 }' | sort -u
+          )
+          # New versions of existing records are published on the merge to main.
+          pipelines=()
+          for dir in "${changed[@]}"; do
+            if jq -e --arg p "$dir" 'any(.concepts[]; .path == $p)' zenodo_ids.json >/dev/null; then
+              echo "$dir already has a Zenodo record; its new version is published on the merge."
+            else
+              pipelines+=("$dir")
+            fi
+          done
+          echo "Pipelines to publish as new records: ${pipelines[*]:-none}"
+          echo "pipelines=${pipelines[*]}" >>"$GITHUB_OUTPUT"
+
   publish:
-    if: github.repository == 'neurodatascience/nipoppy-pipeline-configs'
-    uses: nipoppy/pipeline-tools/.github/workflows/publish.yml@v0.6.4
+    needs: labelled-pipelines
+    # labelled-pipelines is skipped on push and for manual runs
+    if: >-
+      !cancelled()
+      && github.repository == 'neurodatascience/nipoppy-pipeline-configs'
+      && (github.event_name != 'pull_request_target'
+          || (needs.labelled-pipelines.result == 'success'
+              && needs.labelled-pipelines.outputs.pipelines != ''))
+    uses: nipoppy/pipeline-tools/.github/workflows/publish.yml@v0.6.5
     permissions:
       contents: read
     with:
       environment: zenodo-publish
-      # Set only when run by hand; on push, every changed pipeline is published.
-      pipeline: ${{ inputs.pipeline }}
+      # Empty on push: every changed pipeline with a record is published.
+      pipelines: ${{ inputs.pipelines || needs.labelled-pipelines.outputs.pipelines }}
       zenodo-id: ${{ inputs.zenodo-id }}
       # GitHub App that will open the PR for updating zenodo_ids.json
       app-client-id: ${{ vars.NEURODATASCIENCE_BOT_CLIENT_ID }}

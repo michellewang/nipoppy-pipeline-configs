@@ -36,6 +36,8 @@ repos:
     hooks:
     -   id: codespell
         args: ["--skip=.git,.github"]
+        # Descriptors quote the pipelines' own option names and values.
+        exclude: (^|/)descriptor[^/]*\.json$
         additional_dependencies: [tomli]
 -   repo: https://github.com/rhysd/actionlint
     rev: v1.7.12
