@@ -92,12 +92,22 @@ jobs:
       && needs.e2e.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      pull-requests: write
+    # GITHUB_TOKEN can't mark a pull request ready for review, and events it
+    # causes don't start the pull request's checks; the App's token does both.
+    permissions: {}
     steps:
+      - name: Generate an app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.NEURODATASCIENCE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.NEURODATASCIENCE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Mark the draft pull request ready for review
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           TESTED_SHA: ${{ github.event.pull_request.head.sha }}
