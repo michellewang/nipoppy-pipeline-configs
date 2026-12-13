@@ -1,0 +1,24 @@
+// Nipoppy will apply string substitutions when this file is loaded,
+// see https://nipoppy.readthedocs.io/en/0.4.9/reference/substitutions.html
+{
+    "bids_dir": "[[NIPOPPY_DPATH_BIDS]]",
+    "output_dir": "[[NIPOPPY_DPATH_PIPELINE_OUTPUT]]",
+    "analysis_level": [
+        "participant"
+    ],
+    "participant_label": [
+        "[[NIPOPPY_PARTICIPANT_ID]]"
+    ],
+    "session_id": [
+        "[[NIPOPPY_SESSION_ID]]"
+    ],
+    "modalities": [
+        "T1w",
+        "T2w",
+        "bold"
+    ],
+    "bids_database_dir": "[[NIPOPPY_DPATH_PIPELINE_BIDS_DB]]",
+    "nprocs": "4",
+    "work_dir": "[[NIPOPPY_DPATH_PIPELINE_WORK]]",
+    "no_sub": true
+}
