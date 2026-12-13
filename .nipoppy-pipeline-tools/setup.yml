@@ -4,14 +4,12 @@
 pipeline_globs:
   - pipelines/*/*
 # Zenodo communities that every new record is asked to join, by id: the "id" in
-# https://zenodo.org/api/communities/<name>. A pipeline can add its own under
-# its entry below, e.g. the Nipoppy community:
-#   communities:
-#     - 1c136bd0-655e-495f-8460-884751d4fdf4  # nipoppy
+# https://zenodo.org/api/communities/<name>.
 communities:
   - ce6912a7-1d00-4597-9352-d1e491472246  # neurodatascience
 pipelines:
   dcm2bids:
+    # nipoppy_community: true
     variables:
       DCM2BIDS_CONFIG_FILE: /opt/pipeline-tools/data/dcm2bids_config.json
     # no end-to-end test yet, so new versions aren't drafted
@@ -29,6 +27,7 @@ pipelines:
     #   docker_image: unfmontreal/dcm2bids
     #   source_code_directory: dcm2bids
   heudiconv:
+    # nipoppy_community: true
     variables:
       HEUDICONV_HEURISTIC_FILE: /opt/pipeline-tools/data/heuristic.py
     # no end-to-end test yet, so new versions aren't drafted
@@ -40,6 +39,7 @@ pipelines:
     #   docker_image: nipy/heudiconv
     #   source_code_directory: heudiconv
   fmriprep:
+    nipoppy_community: true
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
@@ -62,9 +62,11 @@ pipelines:
       docker_image: nipreps/fmriprep
       source_code_directory: fmriprep
   fs_stats:
+    # nipoppy_community: true
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
   mriqc:
+    nipoppy_community: true
     variables:
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
     # T1w and task BOLD in two sessions
@@ -83,6 +85,7 @@ pipelines:
       docker_image: nipreps/mriqc
       source_code_directory: mriqc
   qsiprep:
+    nipoppy_community: true
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
@@ -116,6 +119,7 @@ pipelines:
     #   docker_image: pennlinc/qsirecon
     #   source_code_directory: qsirecon
   deepprep:
+    nipoppy_community: true
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
     # Cross-sectional dataset with one session folder: T1w and resting-state BOLD.
@@ -127,6 +131,7 @@ pipelines:
       participant_id: CON02
       # No session_id: ANALYSIS_LEVEL is "participant".
   petprep:
+    nipoppy_community: true
     variables:
       FREESURFER_LICENSE_FILE: /opt/pipeline-tools/licenses/freesurfer.txt
       TEMPLATEFLOW_HOME: /opt/pipeline-tools/templateflow
@@ -158,3 +163,11 @@ pipelines:
     #   parser_location: xcp_d.cli.parser:_build_parser
     #   docker_image: pennlinc/xcp_d
     #   source_code_directory: xcp_d
+  # bids-validator:
+  #   nipoppy_community: true
+  # bidscoin:
+  #   nipoppy_community: true
+  # freesurfer:
+  #   nipoppy_community: true
+  # static_FC:
+  #   nipoppy_community: true
